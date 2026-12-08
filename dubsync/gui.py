@@ -1,0 +1,1366 @@
+"""Fenster-Oberfläche (tkinter) mit Warteschlange."""
+import json
+import time
+import os
+import queue
+import threading
+import traceback
+import webbrowser
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from . import ff, output as O, speech as SP, translate as TR
+from .pipeline import Job, run_job
+
+APP = "DubSync by MoMoH"
+from .version import VERSION
+MEDIA_TYPES = [
+    ("Video- und Audiodateien", "*.mkv *.mp4 *.m4v *.avi *.mov *.ts *.m2ts *.mts *.vob *.mpg *.mpeg *.wmv "
+                                "*.webm *.flv *.ogm *.ogv *.3gp *.ac3 *.eac3 *.ec3 *.dts *.dtshd *.thd *.truehd "
+                                "*.mlp *.mka *.mp3 *.mp2 *.aac *.m4a *.flac *.wav *.w64 *.opus *.ogg *.wma "
+                                "*.aiff *.aif *.ape *.wv *.tta *.mpa"),
+    ("Alle Dateien", "*.*"),
+]
+CHANNEL_CHOICES = {"Wie anzupassende Spur": "auto", "Stereo (2.0)": "stereo", "5.1": "5.1", "7.1": "7.1",
+                   "Mono": "mono"}
+SR_CHOICES = {"Automatisch": 0, "48000 Hz": 48000, "44100 Hz": 44100, "96000 Hz": 96000}
+PLEASE = "— bitte wählen —"
+ERR_MODES = {"übernehmen (zeitlich exakt)": "keep", "durch Referenz-Ton ersetzen": "bridge",
+             "glätten (kurze Fehler überblenden)": "smooth"}
+AUTO_SUBS = "Automatisch erstellen (Spracherkennung + Übersetzung)"
+
+
+def settings_path():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+    return os.path.join(base, APP, "einstellungen.json")
+
+
+def open_path(p):
+    try:
+        if os.name == "nt":
+            os.startfile(p)  # noqa
+        else:
+            webbrowser.open("file://" + os.path.abspath(p))
+    except Exception as e:
+        messagebox.showerror(APP, str(e))
+
+
+class FormatDialog(tk.Toplevel):
+    """Fragt nach dem Zielformat."""
+
+    def __init__(self, master, current):
+        super().__init__(master)
+        self.title("Zielformat wählen")
+        self.result = None
+        self.transient(master)
+        self.grab_set()
+        ttk.Label(self, text="In welchem Format soll die neue Tonspur gespeichert werden?",
+                  padding=10).pack(anchor="w")
+        self.var = tk.StringVar(value=current if current in O.FORMAT_NAMES else O.FORMAT_NAMES[1])
+        info = {
+            O.SAME_AS_GERMAN: "gleicher Codec wie die anzupassende Quelle (TrueHD/DTS-HD → FLAC)",
+            "FLAC (verlustfrei, empfohlen)": "keine Qualitätsverluste, bis 7.1 – ideal für MKV",
+            "AC3 (Dolby Digital)": "läuft auf praktisch jedem Gerät, bis 5.1",
+            "E-AC3 (Dolby Digital Plus)": "bessere Qualität als AC3, bis 5.1",
+            "DTS (Kern, experimentell)": "DTS-Kern, Encoder experimentell, bis 5.1",
+            "AAC": "klein, gut für MP4/Handy, bis 7.1",
+            "Opus": "sehr effizient, bis 7.1",
+            "MP3": "nur Stereo",
+            "WAV (PCM 24 Bit)": "unkomprimiert, sehr groß",
+        }
+        for name in O.FORMAT_NAMES:
+            f = ttk.Frame(self, padding=(16, 2))
+            f.pack(fill="x")
+            ttk.Radiobutton(f, text=name, variable=self.var, value=name).pack(side="left")
+            ttk.Label(f, text="  " + info.get(name, ""), foreground="#666").pack(side="left")
+        b = ttk.Frame(self, padding=10)
+        b.pack(fill="x")
+        ttk.Button(b, text="OK", command=self.ok).pack(side="right")
+        ttk.Button(b, text="Abbrechen", command=self.destroy).pack(side="right", padx=6)
+        self.wait_window(self)
+
+    def ok(self):
+        self.result = self.var.get()
+        self.destroy()
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP} – Version {VERSION} – Tonspuren automatisch anpassen")
+        self.geometry("1060x980")
+        self.minsize(900, 700)
+        try:
+            ttk.Style().theme_use("vista" if os.name == "nt" else "clam")
+        except Exception:
+            pass
+        self.msgs = queue.Queue()
+        self.jobs = []        # [Job, status, result]
+        self.worker = None
+        self.en_info = self.de_info = self.vid_info = None
+        self.last_dirs = {}      # zuletzt benutzter Ordner je Feld (en, de, video, subs, out)
+        self.extra_tracks = []   # weitere Spuren der anzupassenden Datei
+        self.project_file = ""   # geladene Analyse
+        self.adj_subs_file = ""
+        self._auto_name = ""
+        self._build_menu()
+        self._build()
+        self._load_settings()
+        self._update_default_choices()
+        self._install_context_menu()
+        self.after(100, self._poll)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        if not ff.FFMPEG or not ff.FFPROBE:
+            messagebox.showwarning(APP, "ffmpeg wurde nicht gefunden.\n\nBitte DubSync_starten.bat verwenden "
+                                        "(lädt ffmpeg automatisch) oder ffmpeg.exe und ffprobe.exe in den "
+                                        "Unterordner 'ffmpeg\\bin' legen.")
+
+    # ------------------------------------------------------------------ Menü
+    def _build_menu(self):
+        mb = tk.Menu(self)
+        m = tk.Menu(mb, tearoff=0)
+        m.add_command(label="Projekt (gespeicherte Analyse) laden …", command=self._load_project)
+        m.add_command(label="Staffel / Ordner hinzufügen …", command=self._add_season)
+        m.add_separator()
+        m.add_command(label="Beenden", command=self._close)
+        mb.add_cascade(label="Datei", menu=m)
+        h = tk.Menu(mb, tearoff=0)
+        h.add_command(label="Anleitung", command=lambda: open_path(os.path.join(ff.app_dir(), "LIESMICH.txt")))
+        h.add_command(label="Selbsttest …", command=self._selftest)
+        h.add_command(label="Fehlerbericht erstellen …", command=self._bugreport)
+        h.add_command(label="Nach neuer Version suchen", command=lambda: self._check_update(manual=True))
+        h.add_command(label="Projektseite auf GitHub", command=lambda: webbrowser.open("https://github.com/xXMoMoHXx/DubSync"))
+        h.add_command(label="Fehler melden (GitHub)", command=lambda: webbrowser.open("https://github.com/xXMoMoHXx/DubSync/issues"))
+        h.add_separator()
+        h.add_command(label=f"Über {APP}", command=lambda: messagebox.showinfo(
+            APP, f"{APP}\nVersion {VERSION}\n\nPasst Tonspuren automatisch an andere Schnittfassungen an.\n"
+                 "Lizenz: GNU GPL v3 (siehe LICENSE)\nhttps://github.com/xXMoMoHXx/DubSync\n\n"
+                 "Verwendete Fremdsoftware: siehe DRITTANBIETER.txt"))
+        mb.add_cascade(label="Hilfe", menu=h)
+        self.config(menu=mb)
+        self.after(3000, self._check_update)
+
+    # ------------------------------------------------------------------ Zusatzfunktionen
+    def _check_update(self, manual=False):
+        from . import version as V
+        if not V.UPDATE_URL:
+            if manual:
+                messagebox.showinfo(APP, "Für diese Version ist keine Update-Adresse eingetragen.\n"
+                                         "Neue Versionen gibt es im Forum-Thema.")
+            return
+
+        def work():
+            try:
+                r = V.check_update()
+            except Exception as e:
+                r = e
+            self.msgs.put(("ui", lambda: self._update_result(r, manual), threading.Event(), {}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_result(self, r, manual):
+        if isinstance(r, Exception):
+            if manual:
+                messagebox.showwarning(APP, f"Update-Prüfung nicht möglich: {r}")
+        elif r:
+            v, url, text = r
+            if messagebox.askyesno(APP, f"Neue Version {v} verfügbar (du hast {VERSION}).\n\n{text}\n\n"
+                                        "Download-Seite öffnen?"):
+                webbrowser.open(url)
+        elif manual:
+            messagebox.showinfo(APP, f"Du hast die neueste Version ({VERSION}).")
+
+    def _load_project(self):
+        p = filedialog.askopenfilename(title="Projekt laden", initialdir=self._initial_dir("out"),
+                                       filetypes=[("DubSync-Projekt", "*.dubsync.json"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            j = data["job"]
+            self._loading_project = True
+            for which, var, key in (("en", self.en_path, "en_path"), ("de", self.de_path, "de_path")):
+                var.set(j[key])
+                self._probe(which, j[key])
+            self.en_track.current(j["en_track"])
+            self.de_track.current(j["de_track"])
+            for var, key in ((self.ref_lang, "ref_lang"), (self.adj_lang, "adj_lang")):
+                var.set(TR.lang_name(j.get(key, "en" if key == "ref_lang" else "de")))
+            self.out_name.set(j.get("out_name") or "")
+            self.extra_tracks = list(j.get("extra_tracks") or [])
+            self.project_file = p
+            self._update_info()
+            messagebox.showinfo(APP, "Projekt geladen. Die Analyse wird übernommen – du kannst jetzt z. B. ein "
+                                     "anderes Zielformat wählen und auf Start drücken.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Projekt kann nicht geladen werden:\n{e}")
+        finally:
+            self._loading_project = False
+
+    def _add_season(self):
+        from . import season
+        a = filedialog.askdirectory(title="Ordner mit den Folgen der REFERENZ-Fassung", initialdir=self._initial_dir("en"))
+        if not a:
+            return
+        b = filedialog.askdirectory(title="Ordner mit den Folgen der ANZUPASSENDEN Fassung",
+                                    initialdir=self._initial_dir("de"))
+        if not b:
+            return
+        self.last_dirs["en"], self.last_dirs["de"] = a, b
+        pairs, only_a, only_b = season.pair(a, b)
+        if not pairs:
+            messagebox.showwarning(APP, "Keine passenden Folgen gefunden. Die Dateinamen brauchen eine Kennung "
+                                        "wie S01E02, 1x02 oder Folge 2.")
+            return
+        if self.fmt.get() not in O.FORMAT_NAMES:
+            d = FormatDialog(self, self.fmt.get())
+            if not d.result:
+                return
+            self.fmt.set(d.result)
+            self._fmt_changed()
+        d = tk.Toplevel(self)
+        d.title("Staffel hinzufügen")
+        d.transient(self)
+        d.grab_set()
+        ttk.Label(d, text=f"{len(pairs)} Folgen zugeordnet. Häkchen entfernen, um einzelne Folgen auszulassen.\n"
+                          "Es werden die aktuellen Einstellungen verwendet.", padding=8).pack(anchor="w")
+        tv = ttk.Treeview(d, columns=("ep", "a", "b"), show="headings", height=min(18, len(pairs)), selectmode="extended")
+        for c, t, w in (("ep", "Folge", 80), ("a", "Referenz", 360), ("b", "Anzupassen", 360)):
+            tv.heading(c, text=t)
+            tv.column(c, width=w)
+        for n, (k, pa, pb) in enumerate(pairs):
+            tv.insert("", "end", iid=str(n), values=(f"S{k[0]:02d}E{k[1]:02d}", os.path.basename(pa),
+                                                    os.path.basename(pb)))
+        tv.selection_set([str(n) for n in range(len(pairs))])
+        tv.pack(fill="both", expand=True, padx=8)
+        if only_a or only_b:
+            ttk.Label(d, text=f"Ohne Gegenstück: {len(only_a)} Referenz-, {len(only_b)} anzupassende Datei(en).",
+                      foreground="#b35900", padding=(8, 4)).pack(anchor="w")
+
+        def ok():
+            sel = [int(x) for x in tv.selection()]
+            d.destroy()
+            self._enqueue_pairs([pairs[i] for i in sel])
+        bf = ttk.Frame(d, padding=8)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Ausgewählte zur Warteschlange", command=ok).pack(side="right")
+        ttk.Button(bf, text="Abbrechen", command=d.destroy).pack(side="right", padx=6)
+
+    def _enqueue_pairs(self, pairs):
+        from .pipeline import default_name
+        added = 0
+        rc, ac = self._code(self.ref_lang), self._code(self.adj_lang)
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            for k, pa, pb in pairs:
+                try:
+                    ia, ib = ff.probe(pa), ff.probe(pb)
+                except Exception as e:
+                    self.log_txt.insert("end", f"Übersprungen ({os.path.basename(pa)}): {e}\n")
+                    continue
+                if not ia["audio"] or not ib["audio"]:
+                    continue
+                ta = next((x["rel"] for x in ia["audio"] if TR.lang_from_tag(x["lang"]) == rc), 0)
+                tb = next((x["rel"] for x in ib["audio"] if TR.lang_from_tag(x["lang"]) == ac), 0)
+                job = self._make_job(override=dict(
+                    en_path=pa, en_track=ta, de_path=pb, de_track=tb, out_name=default_name(pa, ac),
+                    out_dir=self.out_dir.get() or os.path.dirname(pa)))
+                if job is None:
+                    break
+                iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+                self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
+                added += 1
+        finally:
+            self.config(cursor="")
+        if added and self.review_var.get():
+            if messagebox.askyesno(APP, f"{added} Folgen eingereiht.\n\n„Vor dem Schreiben prüfen“ ist eingeschaltet – "
+                                        "dann wartet jede Folge auf deine Bestätigung.\nFür diese Aufträge abschalten, "
+                                        "damit die Staffel ohne Unterbrechung durchläuft?"):
+                for j in self.jobs[-added:]:
+                    j["job"].review = False
+        self._save_settings()
+
+    def _selftest(self):
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo(APP, "Bitte warten, bis der laufende Auftrag fertig ist.")
+            return
+        from . import selftest
+        self.log_txt.insert("end", "\n=== Selbsttest ===\n")
+        self.start_btn.config(state="disabled")
+
+        def work():
+            try:
+                ok, lines = selftest.run(lambda m: self.msgs.put(("log", m)),
+                                         progress=lambda f: self.msgs.put(("prog", dict(
+                                             overall=f, step_no=1, n_steps=1, step="Selbsttest", step_frac=f,
+                                             detail="", eta_step=None, eta_total=None), 1, 1)),
+                                         debug=lambda m: self.msgs.put(("dbg", m)))
+            except Exception as e:
+                ok, lines = False, [f"✗ {e}"]
+            for l in lines:
+                self.msgs.put(("log", l))
+            self.msgs.put(("log", "Selbsttest BESTANDEN – alles funktioniert." if ok else
+                           "Selbsttest NICHT bestanden – bitte Fehlerbericht erstellen und im Forum melden."))
+            self.msgs.put(("ui", lambda: (messagebox.showinfo(APP, ("Selbsttest bestanden ✓\n\n" if ok else
+                                                                     "Selbsttest NICHT bestanden ✗\n\n") +
+                                                                    "\n".join(lines)),
+                                          self.start_btn.config(state="normal")), threading.Event(), {}))
+            self.msgs.put(("done",))
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def _bugreport(self, job=None):
+        from . import bugreport
+        j = job or (self._selected() or {}).get("job")
+        out_dir = (j.out_dir if j else None) or self._initial_dir("out")
+        name = f"DubSync_Fehlerbericht_{time.strftime('%Y%m%d_%H%M')}.zip"
+        p = filedialog.asksaveasfilename(title="Fehlerbericht speichern", initialdir=out_dir, initialfile=name,
+                                         defaultextension=".zip", filetypes=[("ZIP", "*.zip")])
+        if not p:
+            return
+        files = []
+        if j:
+            from .pipeline import safe_name, default_name
+            stem = safe_name(j.out_name) or default_name(j.en_path, j.adj_lang)
+            for suf in ("_Debug.log", "_Bericht.html", ".dubsync.json"):
+                files.append(os.path.join(j.out_dir, stem + suf))
+        settings = {k: v.get() for k, v in self._settings_vars().items()}
+        try:
+            bugreport.make_zip(p, self.log_txt.get("1.0", "end"), settings, files)
+            messagebox.showinfo(APP, "Fehlerbericht gespeichert. Benutzername und persönliche Ordner wurden "
+                                     "entfernt, der DeepL-Schlüssel ist nicht enthalten.\n\nDie ZIP-Datei kannst du "
+                                     "im Forum anhängen.")
+            open_path(os.path.dirname(p))
+        except Exception as e:
+            messagebox.showerror(APP, f"Fehlerbericht konnte nicht erstellt werden: {e}")
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        outer = ttk.Frame(self, padding=8)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+
+        # Quellen
+        src = ttk.LabelFrame(outer, text=" 1. Quellen ", padding=8)
+        src.grid(row=0, column=0, sticky="ew")
+        src.columnconfigure(1, weight=1)
+        self.en_path = tk.StringVar()
+        self.de_path = tk.StringVar()
+        lang_names = [l[0] for l in TR.LANGS]
+        self.ref_lang = tk.StringVar(value="Englisch")
+        self.adj_lang = tk.StringVar(value="Deutsch")
+        ttk.Label(src, text="Referenz-Fassung\n(bestimmt Länge und Bild):").grid(row=0, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.en_path).grid(row=0, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("en")).grid(row=0, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=0, column=3)
+        cb = ttk.Combobox(src, textvariable=self.ref_lang, values=lang_names, state="readonly", width=14)
+        cb.grid(row=0, column=4)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
+        ttk.Label(src, text="Tonspur:").grid(row=1, column=0, sticky="e")
+        self.en_track = ttk.Combobox(src, state="readonly")
+        self.en_track.grid(row=1, column=1, columnspan=4, sticky="ew", padx=4, pady=(2, 8))
+        ttk.Label(src, text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):").grid(row=2, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.de_path).grid(row=2, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("de")).grid(row=2, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=2, column=3)
+        cb = ttk.Combobox(src, textvariable=self.adj_lang, values=lang_names, state="readonly", width=14)
+        cb.grid(row=2, column=4)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
+        ttk.Label(src, text="Tonspur:").grid(row=3, column=0, sticky="e")
+        self.de_track = ttk.Combobox(src, state="readonly")
+        self.de_track.grid(row=3, column=1, columnspan=2, sticky="ew", padx=4, pady=2)
+        ttk.Button(src, text="Weitere Spuren …", command=self._pick_extra).grid(row=3, column=3, columnspan=2,
+                                                                               sticky="ew", padx=(4, 0))
+        self.src_info = ttk.Label(src, text="", foreground="#555")
+        self.src_info.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
+
+        # Ausgabe
+        self.nb = ttk.Notebook(outer)
+        self.nb.grid(row=1, column=0, sticky="ew", pady=6)
+        out = ttk.Frame(self.nb, padding=8)
+        self.nb.add(out, text="  2. Ausgabe  ")
+        for c in (1, 3):
+            out.columnconfigure(c, weight=1)
+        self.fmt = tk.StringVar(value=PLEASE)
+        self.bitrate = tk.StringVar(value="Automatisch")
+        self.channels = tk.StringVar(value="Wie anzupassende Spur")
+        self.srate = tk.StringVar(value="Automatisch")
+        ttk.Label(out, text="Zielformat:").grid(row=0, column=0, sticky="w")
+        cb = ttk.Combobox(out, textvariable=self.fmt, values=O.FORMAT_NAMES, state="readonly")
+        cb.grid(row=0, column=1, sticky="ew", padx=4)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._fmt_changed())
+        ttk.Label(out, text="Bitrate:").grid(row=0, column=2, sticky="w", padx=(12, 0))
+        self.br_cb = ttk.Combobox(out, textvariable=self.bitrate, values=["Automatisch"], state="readonly")
+        self.br_cb.grid(row=0, column=3, sticky="ew", padx=4)
+        ttk.Label(out, text="Kanäle:").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Combobox(out, textvariable=self.channels, values=list(CHANNEL_CHOICES), state="readonly") \
+            .grid(row=1, column=1, sticky="ew", padx=4)
+        ttk.Label(out, text="Abtastrate:").grid(row=1, column=2, sticky="w", padx=(12, 0))
+        ttk.Combobox(out, textvariable=self.srate, values=list(SR_CHOICES), state="readonly") \
+            .grid(row=1, column=3, sticky="ew", padx=4)
+
+        self.mux = tk.BooleanVar(value=True)
+        self.keep_orig = tk.BooleanVar(value=True)
+        self.default_track = tk.StringVar()
+        self.track_title = tk.StringVar(value="")
+        self.out_name = tk.StringVar()
+        self.video_path = tk.StringVar()
+        ttk.Checkbutton(out, text="Ergebnis als MKV mit Video ausgeben", variable=self.mux) \
+            .grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(out, text="Original-Ton und -Untertitel behalten", variable=self.keep_orig,
+                        command=self._update_default_choices) \
+            .grid(row=2, column=2, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(out, text="Video aus:").grid(row=3, column=0, sticky="w")
+        vf = ttk.Frame(out)
+        vf.grid(row=3, column=1, columnspan=3, sticky="ew")
+        vf.columnconfigure(0, weight=1)
+        ttk.Entry(vf, textvariable=self.video_path).grid(row=0, column=0, sticky="ew", padx=4)
+        ttk.Button(vf, text="Andere Datei …", command=lambda: self._pick("video")).grid(row=0, column=1)
+        ttk.Label(vf, text="(leer = Referenz-Fassung)", foreground="#777").grid(row=0, column=2, padx=4)
+        ttk.Label(out, text="Name der neuen Spur\n(leer = automatisch):").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        te = ttk.Entry(out, textvariable=self.track_title)
+        te.grid(row=4, column=1, sticky="ew", padx=4, pady=(4, 0))
+        self.track_title.trace_add("write", lambda *a: self._update_default_choices())
+        ttk.Label(out, text="Haupt-Tonspur\n(Standard im Player):").grid(row=4, column=2, sticky="w",
+                                                                         padx=(12, 0), pady=(4, 0))
+        self.default_cb = ttk.Combobox(out, textvariable=self.default_track, state="readonly")
+        self.default_cb.grid(row=4, column=3, sticky="ew", padx=4, pady=(4, 0))
+        ttk.Label(out, text="Dateiname:").grid(row=6, column=0, sticky="w", pady=(6, 0))
+        nf = ttk.Frame(out)
+        nf.grid(row=6, column=1, columnspan=3, sticky="ew", pady=(6, 0))
+        nf.columnconfigure(0, weight=1)
+        ttk.Entry(nf, textvariable=self.out_name).grid(row=0, column=0, sticky="ew", padx=4)
+        ttk.Label(nf, text="(ohne Endung – .mkv usw. kommt automatisch)", foreground="#777") \
+            .grid(row=0, column=1, padx=4)
+        self.out_dir = tk.StringVar()
+        ttk.Label(out, text="Zielordner:").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        of = ttk.Frame(out)
+        of.grid(row=5, column=1, columnspan=3, sticky="ew", pady=(6, 0))
+        of.columnconfigure(0, weight=1)
+        ttk.Entry(of, textvariable=self.out_dir).grid(row=0, column=0, sticky="ew", padx=4)
+        ttk.Button(of, text="Durchsuchen …", command=self._pick_dir).grid(row=0, column=1)
+
+        # Optionen
+        opt = ttk.Frame(self.nb, padding=8)
+        self.nb.add(opt, text="  3. Optionen  ")
+        spf = ttk.Frame(self.nb, padding=8)
+        self.nb.add(spf, text="  4. Sprache & Untertitel  ")
+        self._build_speech_tab(spf)
+        opt.columnconfigure(1, weight=1)
+        self.loud = tk.BooleanVar(value=True)
+        self.extra_db = tk.DoubleVar(value=0.0)
+        self.tempo = tk.BooleanVar(value=True)
+        self.keep_pitch = tk.BooleanVar(value=False)
+        self.chapters = tk.BooleanVar(value=True)
+        self.previews = tk.BooleanVar(value=True)
+        self.review_var = tk.BooleanVar(value=True)
+        self.xfade = tk.IntVar(value=20)
+        self.maxshift = tk.IntVar(value=15)
+        r = 0
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(f, text="Lautstärke der eingefügten Stellen an die angepasste Spur angleichen (EBU R128)",
+                        variable=self.loud).pack(side="left")
+        ttk.Label(f, text="   zusätzlich:").pack(side="left")
+        ttk.Spinbox(f, from_=-12, to=12, increment=0.5, width=5, textvariable=self.extra_db).pack(side="left")
+        ttk.Label(f, text="dB").pack(side="left")
+        r += 1
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(f, text="Tempo automatisch erkennen und angleichen (PAL u. a.)",
+                        variable=self.tempo).pack(side="left")
+        ttk.Checkbutton(f, text="dabei Tonhöhe unverändert lassen (sonst wird sie korrigiert)",
+                        variable=self.keep_pitch).pack(side="left", padx=12)
+        r += 1
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(f, text="Kapitelmarken an den eingefügten Stellen", variable=self.chapters).pack(side="left")
+        ttk.Checkbutton(f, text="Vor dem Schreiben prüfen (Übergänge anhören/verschieben)",
+                        variable=self.review_var).pack(side="left", padx=12)
+        ttk.Checkbutton(f, text="Hörproben der Übergänge + Bericht", variable=self.previews).pack(side="left", padx=12)
+        r += 1
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ttk.Label(f, text="Überblendung an Schnitten:").pack(side="left")
+        ttk.Spinbox(f, from_=0, to=200, increment=5, width=5, textvariable=self.xfade).pack(side="left")
+        ttk.Label(f, text="ms      Max. Versatz-Suche:").pack(side="left")
+        ttk.Spinbox(f, from_=2, to=120, increment=1, width=5, textvariable=self.maxshift).pack(side="left")
+        ttk.Label(f, text="Minuten").pack(side="left")
+        r += 1
+        self.reorder = tk.BooleanVar(value=True)
+        self.detect_err = tk.BooleanVar(value=True)
+        self.err_mode = tk.StringVar(value=list(ERR_MODES)[0])
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(f, text="Umgestellte Szenen erkennen (im ganzen Film suchen)",
+                        variable=self.reorder).pack(side="left")
+        ttk.Checkbutton(f, text="Empfangsfehler suchen, dann:", variable=self.detect_err).pack(side="left", padx=(16, 4))
+        ttk.Combobox(f, textvariable=self.err_mode, values=list(ERR_MODES), state="readonly", width=34) \
+            .pack(side="left")
+
+        # Warteschlange
+        qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=8)
+        qf.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
+        outer.rowconfigure(3, weight=1)
+        qf.columnconfigure(0, weight=1)
+        qf.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(qf, columns=("job", "fmt", "status"), show="headings", height=4)
+        self.tree.heading("job", text="Auftrag")
+        self.tree.heading("fmt", text="Format")
+        self.tree.heading("status", text="Status")
+        self.tree.column("job", width=430, stretch=True)
+        self.tree.column("fmt", width=190, stretch=False)
+        self.tree.column("status", width=150, stretch=False)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree.bind("<Double-1>", lambda e: self._open_report())
+        bf = ttk.Frame(qf)
+        bf.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        for txt, cmd in (("Hinzufügen", self._add), ("Entfernen", self._remove), ("Bericht öffnen", self._open_report),
+                         ("Ordner öffnen", self._open_folder)):
+            ttk.Button(bf, text=txt, command=cmd, width=16).pack(side="left", padx=(0, 6))
+
+        # Start / Fortschritt / Protokoll
+        pf = ttk.Frame(outer)
+        pf.grid(row=4, column=0, sticky="ew")
+        pf.columnconfigure(1, weight=1)
+        self.start_btn = ttk.Button(pf, text="▶  Start", command=self._start, width=14)
+        self.start_btn.grid(row=0, column=0, rowspan=4, sticky="ns")
+        self.stop_btn = ttk.Button(pf, text="■  Abbrechen", command=self._stop, width=14, state="disabled")
+        self.stop_btn.grid(row=0, column=2, rowspan=4, sticky="ns")
+        self.status_total = ttk.Label(pf, text="Gesamt: bereit.", font=("Segoe UI", 9, "bold"))
+        self.status_total.grid(row=0, column=1, sticky="w", padx=8)
+        self.pbar_total = ttk.Progressbar(pf, maximum=1000)
+        self.pbar_total.grid(row=1, column=1, sticky="ew", padx=8)
+        self.status = ttk.Label(pf, text="Aktueller Schritt: –")
+        self.status.grid(row=2, column=1, sticky="w", padx=8, pady=(4, 0))
+        self.pbar = ttk.Progressbar(pf, maximum=1000)
+        self.pbar.grid(row=3, column=1, sticky="ew", padx=8)
+        df = ttk.Frame(outer)
+        df.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        self.debug = tk.BooleanVar(value=False)
+        ttk.Label(df, text="Protokoll:").pack(side="left")
+        ttk.Checkbutton(df, text="Debug-Modus (zeigt jeden Arbeitsschritt im Detail und speichert "
+                                 "<Name>_Debug.log)", variable=self.debug,
+                        command=self._debug_toggled).pack(side="left", padx=8)
+        ttk.Button(df, text="Protokoll speichern …", command=self._save_log).pack(side="right")
+        ttk.Button(df, text="Anleitung", command=lambda: open_path(os.path.join(ff.app_dir(), "LIESMICH.txt"))) \
+            .pack(side="right", padx=4)
+        ttk.Button(df, text="Leeren", command=lambda: self.log_txt.delete("1.0", "end")).pack(side="right", padx=4)
+        lf = ttk.Frame(outer)
+        lf.grid(row=6, column=0, sticky="nsew", pady=(2, 0))
+        outer.rowconfigure(6, weight=1)
+        lf.columnconfigure(0, weight=1)
+        lf.rowconfigure(0, weight=1)
+        self.log_txt = tk.Text(lf, height=8, wrap="word", font=("Consolas", 9))
+        self.log_txt.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(lf, command=self.log_txt.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.log_txt.configure(yscrollcommand=sb.set)
+        self.log_txt.tag_configure("dbg", foreground="#6a737d", elide=True)
+        self.log_txt.tag_configure("warn", foreground="#b35900")
+        self.log_txt.tag_configure("err", foreground="#cf222e")
+        self._prog = None
+
+    def _build_speech_tab(self, sp):
+        sp.columnconfigure(1, weight=1)
+        self.speech_cuts = tk.BooleanVar(value=True)
+        self.speech_ext = tk.DoubleVar(value=3.0)
+        self.wmodel = tk.StringVar(value=list(SP.MODELS)[0])
+        self.subs_langs = []
+        self.deepl_key = tk.StringVar()
+        ok = SP.whisper_available()
+        f = ttk.Frame(sp)
+        f.grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Checkbutton(f, text="Übergänge zwischen den Sprachen in Sprechpausen legen (nicht mitten im Wort)",
+                        variable=self.speech_cuts).pack(side="left")
+        ttk.Label(f, text="   eingefügte Stelle max. verlängern um").pack(side="left")
+        ttk.Spinbox(f, from_=0, to=15, increment=0.5, width=5, textvariable=self.speech_ext).pack(side="left")
+        ttk.Label(f, text="s je Seite").pack(side="left")
+        ttk.Label(sp, text="Spracherkennung:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        f = ttk.Frame(sp)
+        f.grid(row=1, column=1, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Combobox(f, textvariable=self.wmodel, values=list(SP.MODELS), state="readonly", width=34) \
+            .pack(side="left")
+        ttk.Label(f, text=("  ✓ Whisper installiert (Modell wird beim ersten Mal geladen: 0,5–3 GB)" if ok else
+                           "  ✗ Whisper nicht installiert – nur einfache Pausenerkennung, keine Untertitel. "
+                           "DubSync_starten.bat erneut ausführen."),
+                  foreground="#1a7f37" if ok else "#cf222e").pack(side="left")
+        self.wdevice = tk.StringVar(value=list(SP.DEVICES)[0])
+        ttk.Label(sp, text="Rechnen auf:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        f = ttk.Frame(sp)
+        f.grid(row=2, column=1, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Combobox(f, textvariable=self.wdevice, values=list(SP.DEVICES), state="readonly", width=52) \
+            .pack(side="left")
+        self.gpu_lbl = ttk.Label(f, text="  Grafikkarte wird geprüft …", foreground="#777", wraplength=480)
+        self.gpu_lbl.pack(side="left")
+        if ok:
+            threading.Thread(target=lambda: self.msgs.put(("gpu", SP.gpu_info())), daemon=True).start()
+        else:
+            self.gpu_lbl.config(text="")
+        ttk.Separator(sp).grid(row=3, column=0, columnspan=3, sticky="ew", pady=8)
+        ttk.Label(sp, text="Forced-Untertitel\nfür eingefügte Stellen:").grid(row=4, column=0, sticky="w")
+        self.subs = tk.StringVar(value="Keine")
+        self.subs_cb = ttk.Combobox(sp, textvariable=self.subs, values=["Keine"], state="readonly")
+        self.subs_cb.grid(row=4, column=1, columnspan=2, sticky="ew", padx=4)
+        self.subs_cb.bind("<<ComboboxSelected>>", lambda e: self._subs_changed())
+        self.subs_file = ""
+        ttk.Label(sp, text="Sprachen (automatisch):").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        f = ttk.Frame(sp)
+        f.grid(row=5, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Button(f, text="Sprachen wählen …", command=self._pick_langs).pack(side="left", padx=4)
+        self.langs_lbl = ttk.Label(f, text="")
+        self.langs_lbl.pack(side="left", padx=6)
+        ttk.Label(sp, text="DeepL-Schlüssel (optional):").grid(row=6, column=0, sticky="w", pady=(6, 0))
+        f = ttk.Frame(sp)
+        f.grid(row=6, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        f.columnconfigure(0, weight=1)
+        self.deepl_entry = ttk.Entry(f, textvariable=self.deepl_key, show="•")
+        self.deepl_entry.grid(row=0, column=0, sticky="ew", padx=4)
+        self.show_key = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text="anzeigen", variable=self.show_key,
+                        command=lambda: self.deepl_entry.config(show="" if self.show_key.get() else "•")) \
+            .grid(row=0, column=1)
+        ttk.Label(f, text="leer = kostenlose Offline-Übersetzung", foreground="#777").grid(row=0, column=2, padx=6)
+        ttk.Separator(sp).grid(row=7, column=0, columnspan=3, sticky="ew", pady=8)
+        ttk.Label(sp, text="Untertitel der anzupassenden\nFassung mit übertragen:").grid(row=8, column=0, sticky="w")
+        self.adj_subs = tk.StringVar(value="Keine")
+        self.adj_subs_cb = ttk.Combobox(sp, textvariable=self.adj_subs, values=["Keine"], state="readonly")
+        self.adj_subs_cb.grid(row=8, column=1, columnspan=2, sticky="ew", padx=4)
+        self.adj_subs_cb.bind("<<ComboboxSelected>>", lambda e: self._adj_subs_changed())
+        self._langs_changed()
+
+    def _update_adj_subs(self):
+        vals = ["Keine"]
+        if self.de_info:
+            vals += [f"Spur {ff.describe_sub(x)}" for x in self.de_info["subs"] if x["text"]]
+        vals.append("Externe SRT-Datei …")
+        if self.adj_subs_file:
+            vals.insert(-1, f"Datei: {os.path.basename(self.adj_subs_file)}")
+        self.adj_subs_cb["values"] = vals
+        if self.adj_subs.get() not in vals:
+            self.adj_subs.set("Keine")
+
+    def _adj_subs_changed(self):
+        if self.adj_subs.get().startswith("Externe"):
+            p = filedialog.askopenfilename(title="Untertitel der anzupassenden Fassung",
+                                           initialdir=self._initial_dir("subs"),
+                                           filetypes=[("SRT-Untertitel", "*.srt"), ("Alle Dateien", "*.*")])
+            if p:
+                self.adj_subs_file = os.path.normpath(p)
+                self.last_dirs["subs"] = os.path.dirname(p)
+                self._update_adj_subs()
+                self.adj_subs.set(f"Datei: {os.path.basename(p)}")
+            else:
+                self.adj_subs.set("Keine")
+
+    def _pick_extra(self):
+        if not self.de_info:
+            messagebox.showinfo(APP, "Bitte zuerst die anzupassende Fassung wählen.")
+            return
+        main = self.de_track.current()
+        others = [a for a in self.de_info["audio"] if a["rel"] != main]
+        if not others:
+            messagebox.showinfo(APP, "Die anzupassende Datei hat keine weiteren Tonspuren.")
+            return
+        d = tk.Toplevel(self)
+        d.title("Weitere Spuren anpassen")
+        d.transient(self)
+        d.grab_set()
+        ttk.Label(d, text="Diese Spuren derselben Datei werden mit derselben Schnittliste angepasst\n"
+                          "(z. B. Stereo-Fassung oder Kommentar) und als zusätzliche Spuren ausgegeben:",
+                  padding=10).pack(anchor="w")
+        vs = {}
+        for a in others:
+            v = tk.BooleanVar(value=a["rel"] in self.extra_tracks)
+            vs[a["rel"]] = v
+            ttk.Checkbutton(d, text=ff.describe_audio(a), variable=v).pack(anchor="w", padx=14)
+
+        def ok():
+            self.extra_tracks = [k for k, v in vs.items() if v.get()]
+            self._update_info()
+            d.destroy()
+        b = ttk.Frame(d, padding=10)
+        b.pack(fill="x")
+        ttk.Button(b, text="OK", command=ok).pack(side="right")
+        ttk.Button(b, text="Abbrechen", command=d.destroy).pack(side="right", padx=6)
+
+    def _langs_changed(self):
+        self.langs_lbl.config(text=", ".join(TR.lang_name(c) for c in self.subs_langs)
+                              or f"{self.adj_lang.get()} (Zielsprache)")
+
+    def _pick_langs(self):
+        d = tk.Toplevel(self)
+        d.title("Untertitel-Sprachen")
+        d.transient(self)
+        d.grab_set()
+        ttk.Label(d, text="Für welche Sprachen sollen Untertitel der eingefügten Stellen erstellt werden?\n"
+                          "Jede Sprache wird eine eigene Untertitelspur (die erste ist Standard).",
+                  padding=10).grid(row=0, column=0, columnspan=4, sticky="w")
+        vars_ = {}
+        for n, (name, code, *_x) in enumerate(TR.LANGS):
+            v = tk.BooleanVar(value=code in self.subs_langs)
+            vars_[code] = v
+            ttk.Checkbutton(d, text=name, variable=v).grid(row=1 + n // 4, column=n % 4, sticky="w", padx=10)
+
+        def ok():
+            chosen = [c for c in self.subs_langs if vars_.get(c) and vars_[c].get()]
+            chosen += [c for _, c, *_x in TR.LANGS if vars_[c].get() and c not in chosen]
+            if chosen == [self._code(self.adj_lang)]:
+                chosen = []   # = immer die Zielsprache
+            self.subs_langs = chosen
+            self._langs_changed()
+            d.destroy()
+        b = ttk.Frame(d, padding=10)
+        b.grid(row=99, column=0, columnspan=4, sticky="e")
+        ttk.Button(b, text="OK", command=ok).pack(side="right")
+        ttk.Button(b, text="Abbrechen", command=d.destroy).pack(side="right", padx=6)
+
+    # ------------------------------------------------------------- Rechtsklick-Menü
+    def _install_context_menu(self):
+        """Ausschneiden/Kopieren/Einfügen/Alles markieren per Rechtsklick in allen Eingabefeldern."""
+        menu = tk.Menu(self, tearoff=0)
+        self._ctx_menu = menu
+        for cls in ("TEntry", "Entry", "TCombobox", "TSpinbox", "Spinbox", "Text"):
+            self.bind_class(cls, "<Button-3>", self._show_context_menu, add="+")
+            self.bind_class(cls, "<Control-a>", self._select_all, add="+")
+            self.bind_class(cls, "<Control-A>", self._select_all, add="+")
+
+    def _readonly(self, w):
+        try:
+            if isinstance(w, tk.Text):
+                return w is self.log_txt
+            return "readonly" in str(w.cget("state")) or str(w.cget("state")) == "disabled"
+        except tk.TclError:
+            return False
+
+    def _select_all(self, event):
+        w = event.widget
+        try:
+            if isinstance(w, tk.Text):
+                w.tag_add("sel", "1.0", "end-1c")
+            else:
+                w.selection_range(0, "end")
+                w.icursor("end")
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _show_context_menu(self, event):
+        w = event.widget
+        try:
+            w.focus_set()
+        except tk.TclError:
+            pass
+        ro = self._readonly(w)
+        if isinstance(w, tk.Text):
+            has_sel = bool(w.tag_ranges("sel"))
+        else:
+            try:
+                has_sel = w.selection_present()
+            except (tk.TclError, AttributeError):
+                has_sel = False
+        if not has_sel and not isinstance(w, tk.Text):
+            try:  # nichts markiert -> ganzes Feld markieren, damit "Kopieren" sofort klappt
+                w.selection_range(0, "end")
+                has_sel = bool(w.get())
+            except (tk.TclError, AttributeError):
+                pass
+        try:
+            clip = bool(self.clipboard_get())
+        except tk.TclError:
+            clip = False
+        m = self._ctx_menu
+        m.delete(0, "end")
+        st = lambda ok: "normal" if ok else "disabled"
+        m.add_command(label="Ausschneiden", accelerator="Strg+X", state=st(has_sel and not ro),
+                      command=lambda: w.event_generate("<<Cut>>"))
+        m.add_command(label="Kopieren", accelerator="Strg+C", state=st(has_sel),
+                      command=lambda: self._copy(w))
+        m.add_command(label="Einfügen", accelerator="Strg+V", state=st(clip and not ro),
+                      command=lambda: self._paste(w))
+        m.add_separator()
+        m.add_command(label="Alles markieren", accelerator="Strg+A",
+                      command=lambda: self._select_all(type("E", (), {"widget": w})()))
+        if not ro and not isinstance(w, tk.Text):
+            m.add_command(label="Feld leeren", command=lambda: w.delete(0, "end"))
+        m.tk_popup(event.x_root, event.y_root)
+        m.grab_release()
+        return "break"
+
+    def _copy(self, w):
+        try:
+            txt = w.get("sel.first", "sel.last") if isinstance(w, tk.Text) else w.selection_get()
+        except tk.TclError:
+            txt = w.get() if not isinstance(w, tk.Text) else ""
+        if txt:
+            self.clipboard_clear()
+            self.clipboard_append(txt)
+
+    def _paste(self, w):
+        try:
+            txt = self.clipboard_get()
+        except tk.TclError:
+            return
+        if isinstance(w, tk.Text):
+            w.insert("insert", txt)
+            return
+        txt = txt.strip().strip('"').replace("\r", "").replace("\n", " ")  # z. B. "Als Pfad kopieren"
+        try:
+            if w.selection_present():
+                w.delete("sel.first", "sel.last")
+        except tk.TclError:
+            pass
+        w.insert("insert", txt)
+        w.icursor("insert")
+        w.focus_set()
+        self._path_pasted(w)
+
+    def _path_pasted(self, w):
+        """Wurde ein Dateipfad in ein Quellenfeld eingefügt, die Datei gleich einlesen."""
+        for which, var in (("en", self.en_path), ("de", self.de_path), ("video", self.video_path)):
+            if str(w.cget("textvariable")) == str(var) and os.path.isfile(var.get()):
+                p = os.path.normpath(var.get())
+                var.set(p)
+                self.last_dirs[which] = os.path.dirname(p)
+                if which == "en":
+                    if not self.out_dir.get():
+                        self.out_dir.set(os.path.dirname(p))
+                    from .pipeline import default_name
+                    if not self.out_name.get() or self.out_name.get() == self._auto_name:
+                        self._auto_name = default_name(p, self._code(self.adj_lang))
+                        self.out_name.set(self._auto_name)
+                self._probe(which, p)
+
+    # ------------------------------------------------------------- Dateien
+    def _initial_dir(self, which, current=""):
+        if current and os.path.isdir(os.path.dirname(current)):
+            return os.path.dirname(current)
+        d = self.last_dirs.get(which)
+        if d and os.path.isdir(d):
+            return d
+        for other in ("en", "de", "video", "out"):
+            d = self.last_dirs.get(other)
+            if d and os.path.isdir(d):
+                return d
+        return os.path.expanduser("~")
+
+    def _pick(self, which):
+        titles = {"en": "Referenz-Fassung wählen", "de": "Anzupassende Fassung wählen",
+                  "video": "Videodatei wählen"}
+        cur = {"en": self.en_path, "de": self.de_path, "video": self.video_path}[which].get()
+        p = filedialog.askopenfilename(title=titles[which], filetypes=MEDIA_TYPES,
+                                       initialdir=self._initial_dir(which, cur))
+        if not p:
+            return
+        p = os.path.normpath(p)
+        self.last_dirs[which] = os.path.dirname(p)
+        if which == "en":
+            self.en_path.set(p)
+            if not self.out_dir.get():
+                self.out_dir.set(os.path.dirname(p))
+            from .pipeline import default_name
+            if not self.out_name.get() or self.out_name.get() == self._auto_name:
+                self._auto_name = default_name(p, self._code(self.adj_lang))
+                self.out_name.set(self._auto_name)
+        elif which == "de":
+            self.de_path.set(p)
+        else:
+            self.video_path.set(p)
+        self._probe(which, p)
+
+    def _pick_dir(self):
+        p = filedialog.askdirectory(title="Zielordner wählen",
+                                    initialdir=self.out_dir.get() if os.path.isdir(self.out_dir.get())
+                                    else self._initial_dir("out"))
+        if p:
+            self.out_dir.set(os.path.normpath(p))
+            self.last_dirs["out"] = os.path.normpath(p)
+
+    def _probe(self, which, path):
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            info = ff.probe(path)
+        except Exception as e:
+            messagebox.showerror(APP, f"Datei kann nicht gelesen werden:\n{e}")
+            return
+        finally:
+            self.config(cursor="")
+        if which in ("en", "de") and not info["audio"]:
+            messagebox.showerror(APP, "Diese Datei enthält keine Tonspur.")
+            return
+        if which == "en":
+            self.en_info = info
+            self.en_track["values"] = [ff.describe_audio(a) for a in info["audio"]]
+            pick = next((a["rel"] for a in info["audio"] if TR.lang_from_tag(a["lang"]) == self._code(self.ref_lang)), 0)
+            self.en_track.current(pick)
+        elif which == "de":
+            self.de_info = info
+            self.de_track["values"] = [ff.describe_audio(a) for a in info["audio"]]
+            pick = next((a["rel"] for a in info["audio"] if TR.lang_from_tag(a["lang"]) == self._code(self.adj_lang)), 0)
+            self.de_track.current(pick)
+        else:
+            self.vid_info = info
+        if which == "de":
+            self.extra_tracks = []
+            self._update_adj_subs()
+        if which in ("en", "de") and not getattr(self, "_loading_project", False):
+            self.project_file = ""
+        self._update_subs()
+        self._update_info()
+        self._update_default_choices()
+
+    def _update_info(self):
+        t = []
+        if self.en_info:
+            t.append(f"Referenz: {ff.fmt_time(self.en_info['duration'])}"
+                     + (" (mit Video)" if self.en_info["video"] else " (nur Ton)"))
+        if self.de_info:
+            t.append(f"Anzupassen: {ff.fmt_time(self.de_info['duration'])}")
+        if self.en_info and self.de_info and self.en_info["duration"] and self.de_info["duration"]:
+            diff = self.en_info["duration"] - self.de_info["duration"]
+            t.append(f"Unterschied: {diff:+.3f} s")
+        if self.extra_tracks:
+            t.append(f"+ {len(self.extra_tracks)} weitere Spur(en)")
+        if self.project_file:
+            t.append(f"Projekt: {os.path.basename(self.project_file)} (Analyse wird übernommen)")
+        self.src_info.config(text="     ".join(t))
+
+    @staticmethod
+    def _code(var):
+        return next((c for n, c, *_x in TR.LANGS if n == var.get()), "en")
+
+    def _langs_sel_changed(self):
+        if self._code(self.ref_lang) == self._code(self.adj_lang):
+            messagebox.showwarning(APP, "Referenz- und Zielsprache sind gleich – das ist nur sinnvoll, wenn "
+                                        "zwei Fassungen derselben Sprache angeglichen werden sollen.")
+        from .pipeline import default_name
+        if self.en_path.get() and (not self.out_name.get() or self.out_name.get() == self._auto_name):
+            self._auto_name = default_name(self.en_path.get(), self._code(self.adj_lang))
+            self.out_name.set(self._auto_name)
+        self._langs_changed()
+        self._update_default_choices()
+        self._update_subs()
+
+    def _update_default_choices(self):
+        name = self.track_title.get().strip() or f"{self.adj_lang.get()} (angepasst)"
+        vals = [f"Neue Spur: {name}"]
+        src = self._sub_source()
+        if src and self.keep_orig.get():
+            vals += [f"Original {ff.describe_audio(a)}" for a in src["audio"]]
+        old = self.default_cb.current() if self.default_cb["values"] else 0
+        self.default_cb["values"] = vals
+        self.default_cb.current(old if 0 <= old < len(vals) else 0)
+
+    def _sub_source(self):
+        return self.vid_info if (self.video_path.get() and self.vid_info) else self.en_info
+
+    def _update_subs(self):
+        vals = ["Keine", AUTO_SUBS]
+        src = self._sub_source()
+        if src:
+            vals += [f"Spur {ff.describe_sub(s)}" for s in src["subs"] if s["text"]]
+        vals.append("Externe SRT-Datei …")
+        self.subs_cb["values"] = vals
+        if self.subs.get() not in vals or self.subs.get() in ("Keine", AUTO_SUBS):
+            want = self._code(self.adj_lang)
+            pref = next((v for v in vals if v.startswith("Spur #") and
+                         TR.lang_from_tag(v.split(":")[1].split("–")[0].strip()) == want), None)
+            if pref is None:   # keine deutsche Untertitelspur vorhanden -> selbst erstellen
+                pref = AUTO_SUBS if SP.whisper_available() else "Keine"
+            self.subs.set(pref)
+
+    def _subs_changed(self):
+        if self.subs.get().startswith("Externe"):
+            p = filedialog.askopenfilename(title="Untertitel wählen", initialdir=self._initial_dir("subs"),
+                                           filetypes=[("SRT-Untertitel", "*.srt"), ("Alle Dateien", "*.*")])
+            if p:
+                self.subs_file = os.path.normpath(p)
+                self.last_dirs["subs"] = os.path.dirname(self.subs_file)
+                vals = list(self.subs_cb["values"])
+                label = f"Datei: {os.path.basename(p)}"
+                vals = [v for v in vals if not v.startswith("Datei:")]
+                vals.insert(-1, label)
+                self.subs_cb["values"] = vals
+                self.subs.set(label)
+            else:
+                self.subs.set("Keine")
+
+    def _fmt_changed(self):
+        name = self.fmt.get()
+        choices = ["Automatisch"]
+        if name in O.FORMATS:
+            choices += O.FORMATS[name].get("choices", [])
+        self.br_cb["values"] = choices
+        if self.bitrate.get() not in choices:
+            self.bitrate.set("Automatisch")
+
+    # ------------------------------------------------------------- Aufträge
+    def _make_job(self, override=None):
+        if override:
+            return self._job_from_settings(**override)
+        # von Hand eingetippte/eingefügte Pfade einlesen
+        for which, var, info in (("en", self.en_path, self.en_info), ("de", self.de_path, self.de_info)):
+            p = var.get().strip().strip('"')
+            if p and os.path.isfile(p) and (not info or os.path.normcase(info["path"]) != os.path.normcase(p)):
+                var.set(os.path.normpath(p))
+                self._probe(which, os.path.normpath(p))
+        if not self.en_info or not self.en_path.get():
+            messagebox.showwarning(APP, "Bitte zuerst die Referenz-Fassung wählen.")
+            return None
+        if not self.de_info or not self.de_path.get():
+            messagebox.showwarning(APP, "Bitte die anzupassende Fassung wählen.")
+            return None
+        if os.path.normcase(self.en_path.get()) == os.path.normcase(self.de_path.get()) and \
+                self.en_track.current() == self.de_track.current():
+            messagebox.showwarning(APP, "Referenz- und anzupassende Spur sind identisch.")
+            return None
+        if self.fmt.get() not in O.FORMAT_NAMES:
+            d = FormatDialog(self, self.fmt.get())
+            if not d.result:
+                return None
+            self.fmt.set(d.result)
+            self._fmt_changed()
+        from .pipeline import safe_name
+        if self.out_name.get().strip() and not safe_name(self.out_name.get()):
+            messagebox.showwarning(APP, "Der Dateiname ist ungültig.")
+            return None
+        return self._job_from_settings(
+            en_path=self.en_path.get(), en_track=max(0, self.en_track.current()), de_path=self.de_path.get(),
+            de_track=max(0, self.de_track.current()), out_name=self.out_name.get(),
+            out_dir=self.out_dir.get() or os.path.dirname(self.en_path.get()),
+            extra_tracks=tuple(self.extra_tracks), project_file=self.project_file,
+            adj_subs=self.adj_subs.get(), video_path=self.video_path.get())
+
+    def _job_from_settings(self, en_path, en_track, de_path, de_track, out_name, out_dir, extra_tracks=(),
+                           project_file="", adj_subs="Keine", video_path=""):
+        out = out_dir
+        sub = self.subs.get()
+        subs_mode, subs_track, subs_file = "none", 0, ""
+        if sub == AUTO_SUBS:
+            subs_mode = "auto"
+
+        elif sub.startswith("Spur #"):
+            subs_mode, subs_track = "track", int(sub.split("#")[1].split(":")[0])
+        elif sub.startswith("Datei:"):
+            subs_mode, subs_file = "file", self.subs_file
+        try:
+            extra, xf, ms = float(self.extra_db.get()), float(self.xfade.get()), float(self.maxshift.get())
+            ext = float(self.speech_ext.get())
+        except (tk.TclError, ValueError):
+            messagebox.showwarning(APP, "Bitte gültige Zahlen bei den Optionen eingeben.")
+            return None
+        adj_mode, adj_track, adj_file = "none", 0, ""
+        if adj_subs.startswith("Spur #"):
+            adj_mode, adj_track = "track", int(adj_subs.split("#")[1].split(":")[0])
+        elif adj_subs.startswith("Datei:"):
+            adj_mode, adj_file = "file", self.adj_subs_file
+        return Job(en_path=en_path, en_track=en_track, de_path=de_path, de_track=de_track, out_dir=out,
+                   fmt=self.fmt.get(), bitrate="" if self.bitrate.get() == "Automatisch" else self.bitrate.get(),
+                   channels=CHANNEL_CHOICES[self.channels.get()], sample_rate=SR_CHOICES[self.srate.get()],
+                   loudness=self.loud.get(), extra_gain_db=extra, tempo_auto=self.tempo.get(),
+                   keep_pitch=self.keep_pitch.get(), mux_mkv=self.mux.get(), video_path=video_path,
+                   keep_orig=self.keep_orig.get(), default_audio=max(0, self.default_cb.current()),
+                   out_name=out_name, track_title=self.track_title.get().strip(),
+                   ref_lang=self._code(self.ref_lang), adj_lang=self._code(self.adj_lang),
+                   subs_mode=subs_mode, subs_langs=tuple(self.subs_langs), deepl_key=self.deepl_key.get().strip(),
+                   speech_cuts=self.speech_cuts.get(), speech_ext_s=ext,
+                   whisper_model=SP.MODELS.get(self.wmodel.get(), "small"),
+                   whisper_device=SP.DEVICES.get(self.wdevice.get(), "auto"), debug=self.debug.get(),
+                   subs_track=subs_track, subs_file=subs_file, chapters=self.chapters.get(),
+                   previews=self.previews.get(), xfade_ms=xf, maxshift_min=ms, review=self.review_var.get(),
+                   allow_reorder=self.reorder.get(), detect_errors=self.detect_err.get(),
+                   err_mode=ERR_MODES[self.err_mode.get()], extra_tracks=tuple(extra_tracks),
+                   project_file=project_file, adj_subs_mode=adj_mode, adj_subs_track=adj_track,
+                   adj_subs_file=adj_file)
+
+    def _add(self):
+        job = self._make_job()
+        if not job:
+            return False
+        iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+        self._save_settings()
+        self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
+        self._save_settings()
+        return True
+
+    def _remove(self):
+        for iid in self.tree.selection():
+            j = next((j for j in self.jobs if j["iid"] == iid), None)
+            if j and j["status"] == "läuft":
+                continue
+            self.tree.delete(iid)
+            self.jobs = [x for x in self.jobs if x["iid"] != iid]
+
+    def _selected(self):
+        sel = self.tree.selection()
+        if sel:
+            return next((j for j in self.jobs if j["iid"] == sel[0]), None)
+        done = [j for j in self.jobs if j["result"]]
+        return done[-1] if done else None
+
+    def _open_report(self):
+        j = self._selected()
+        if j and j["result"]:
+            open_path(j["result"]["report"])
+
+    def _open_folder(self):
+        j = self._selected()
+        if j:
+            open_path(j["job"].out_dir)
+
+    # ------------------------------------------------------------- Ablauf
+    def _start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        if not any(j["status"] == "wartet" for j in self.jobs):
+            if not self._add():
+                return
+        ff.CANCEL.clear()
+        self.start_btn.config(state="disabled")
+        self.stop_btn.config(state="normal")
+        self.worker = threading.Thread(target=self._work, daemon=True)
+        self.worker.start()
+
+    def _stop(self):
+        if messagebox.askyesno(APP, "Laufenden Auftrag abbrechen?"):
+            ff.CANCEL.set()
+
+    def _work(self):
+        todo = [j for j in self.jobs if j["status"] == "wartet"]
+        n_jobs = len(todo)
+        done = 0
+        while True:
+            j = next((j for j in self.jobs if j["status"] == "wartet"), None)
+            if j is None or ff.CANCEL.is_set():
+                break
+            if j not in todo:
+                todo.append(j)
+                n_jobs += 1
+            done += 1
+            self.msgs.put(("status", j, "läuft"))
+            self.msgs.put(("start", time.time()))
+            self.msgs.put(("log", f"\n=== {j['job'].label()} ==="))
+            try:
+                res = run_job(j["job"], lambda m: self.msgs.put(("log", m)),
+                              lambda d, k=done, n=n_jobs: self.msgs.put(("prog", d, k, n)),
+                              debug=lambda m: self.msgs.put(("dbg", m)),
+                              ask=lambda q: self._ui_call(lambda: messagebox.askyesno(APP, q)),
+                              review=lambda data: self._ui_call(lambda: self._review(data)))
+                j["result"] = res
+                st = "fertig" + (f" ({len(res['warnings'])} Hinweise)" if res["warnings"] else "")
+                self.msgs.put(("status", j, st))
+            except ff.Cancelled:
+                self.msgs.put(("status", j, "abgebrochen"))
+                self.msgs.put(("log", "Abgebrochen."))
+                break
+            except Exception as e:
+                self.msgs.put(("status", j, "Fehler"))
+                self.msgs.put(("log", f"FEHLER: {e}\n{traceback.format_exc()}"))
+                jj = j["job"]
+                self.msgs.put(("ui", lambda jj=jj, e=e: messagebox.askyesno(
+                    APP, f"Beim Auftrag ist ein Fehler aufgetreten:\n\n{e}\n\nFehlerbericht für das Forum "
+                         "erstellen?") and self._bugreport(jj), threading.Event(), {}))
+        self.msgs.put(("done",))
+
+    def _ui_call(self, fn):
+        """Aus dem Arbeits-Thread: fn im Fenster-Thread ausführen und auf das Ergebnis warten."""
+        ev, box = threading.Event(), {}
+        self.msgs.put(("ui", fn, ev, box))
+        ev.wait()
+        if "err" in box:
+            raise box["err"]
+        return box.get("res")
+
+    def _review(self, data):
+        from .review import run_review
+        self.deiconify()
+        self.lift()
+        return run_review(self, data)
+
+    def _poll(self):
+        try:
+            last_prog = None
+            while True:
+                m = self.msgs.get_nowait()
+                if m[0] == "log":
+                    tag = "warn" if m[1].startswith("Hinweis") else ("err" if m[1].startswith("FEHLER") else ())
+                    self.log_txt.insert("end", m[1] + "\n", tag)
+                    self.log_txt.see("end")
+                elif m[0] == "dbg":
+                    self.log_txt.insert("end", m[1] + "\n", "dbg")
+                    if self.debug.get():
+                        self.log_txt.see("end")
+                elif m[0] == "ui":
+                    _, fn, ev, box = m
+                    if last_prog:   # Fortschritt vor dem Dialog noch anzeigen
+                        _, d, k, n = last_prog
+                        self._prog = dict(d=d, k=k, n=n, t=time.time(), step_start=time.time(),
+                                          job_start=(self._prog or {}).get("job_start", time.time()))
+                        self._render_progress(time.time())
+                        last_prog = None
+                    try:
+                        box["res"] = fn()
+                    except Exception as e:
+                        box["err"] = e
+                    finally:
+                        ev.set()
+                elif m[0] == "gpu":
+                    n_gpu, txt = m[1]
+                    self.gpu_lbl.config(text="  " + txt, foreground="#1a7f37" if n_gpu else "#777")
+                elif m[0] == "start":
+                    self._prog = None
+                elif m[0] == "prog":
+                    last_prog = m
+                elif m[0] == "status":
+                    m[1]["status"] = m[2]
+                    vals = list(self.tree.item(m[1]["iid"], "values"))
+                    vals[2] = m[2]
+                    self.tree.item(m[1]["iid"], values=vals)
+                elif m[0] == "done":
+                    last_prog = None
+                    self._prog = None
+                    self.start_btn.config(state="normal")
+                    self.stop_btn.config(state="disabled")
+                    self.status.config(text="Aktueller Schritt: –")
+                    self.status_total.config(text="Gesamt: fertig.")
+                    self.pbar["value"] = 0
+                    self.pbar_total["value"] = 0
+                    self.bell()
+            # (unreachable)
+        except queue.Empty:
+            pass
+        now = time.time()
+        if last_prog:
+            _, d, k, n = last_prog
+            old = self._prog
+            step_start = old["step_start"] if old and old["d"]["step_no"] == d["step_no"] and old["k"] == k \
+                else now
+            job_start = old["job_start"] if old and old["k"] == k else now
+            self._prog = dict(d=d, k=k, n=n, t=now, step_start=step_start, job_start=job_start)
+        if self._prog and self.worker and self.worker.is_alive():
+            self._render_progress(now)
+        self.after(100, self._poll)
+
+    @staticmethod
+    def _fmt_dur(t):
+        t = max(0, int(t))
+        return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+
+    def _remaining(self, eta, t_recv, frac, elapsed, now):
+        """Restzeit läuft zwischen den Meldungen weiter herunter; ist sie abgelaufen, wird aus dem
+        bisherigen Tempo neu geschätzt."""
+        if eta is not None:
+            rem = eta - (now - t_recv)
+            if rem >= 1:
+                return rem, False
+        if frac > 0.02 and elapsed > 2:
+            return elapsed * (1 - frac) / frac, True
+        return None, False
+
+    def _render_progress(self, now):
+        p = self._prog
+        d, k, n = p["d"], p["k"], p["n"]
+        qfrac = ((k - 1) + d["overall"]) / max(1, n)
+        self.pbar_total["value"] = int(qfrac * 1000)
+        self.pbar["value"] = int(d["step_frac"] * 1000)
+        el_job, el_step = now - p["job_start"], now - p["step_start"]
+
+        def eta_txt(rem, est):
+            if rem is None:
+                return ""
+            return f" – noch {'ungefähr ' if est else 'ca. '}{self._fmt_dur(rem)}"
+        rt, et = self._remaining(d["eta_total"], p["t"], d["overall"], el_job, now)
+        rs, es = self._remaining(d["eta_step"], p["t"], d["step_frac"], el_step, now)
+        job_txt = f"Auftrag {k} von {n} – " if n > 1 else ""
+        self.status_total.config(text=f"Gesamt: {job_txt}{d['overall'] * 100:.0f} % – läuft seit "
+                                      f"{self._fmt_dur(el_job)}{eta_txt(rt, et)}")
+        det = f" – {d['detail']}" if d.get("detail") else ""
+        extra = ""
+        if self.debug.get():
+            extra = f"   [Schritt {d['step_frac']:.4f} · Gesamt {d['overall']:.4f} · letzte Meldung vor " \
+                    f"{now - p['t']:.1f} s]"
+        self.status.config(text=f"Schritt {d['step_no']} von {d['n_steps']}: {d['step']}{det} – "
+                                f"{d['step_frac'] * 100:.0f} % – {self._fmt_dur(el_step)}{eta_txt(rs, es)}{extra}")
+
+    def _debug_toggled(self):
+        self.log_txt.tag_configure("dbg", elide=not self.debug.get())
+        self.log_txt.see("end")
+
+    def _save_log(self):
+        p = filedialog.asksaveasfilename(title="Protokoll speichern", defaultextension=".log",
+                                         initialdir=self._initial_dir("out"), initialfile="DubSync_Protokoll.log",
+                                         filetypes=[("Protokoll", "*.log *.txt"), ("Alle Dateien", "*.*")])
+        if p:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(ff.anon(self.log_txt.get("1.0", "end")))   # inkl. ausgeblendeter Debug-Zeilen
+
+    # ------------------------------------------------------------- Einstellungen
+    def _settings_vars(self):
+        return {"channels": self.channels, "srate": self.srate,
+                "mux": self.mux, "keep_orig": self.keep_orig, "track_title": self.track_title,
+                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch,
+                "chapters": self.chapters, "previews": self.previews, "review": self.review_var, "xfade": self.xfade,
+                "maxshift": self.maxshift, "speech_cuts": self.speech_cuts, "speech_ext": self.speech_ext,
+                "wmodel": self.wmodel, "deepl_key": self.deepl_key, "wdevice": self.wdevice,
+                "ref_lang": self.ref_lang, "adj_lang": self.adj_lang, "reorder": self.reorder,
+                "detect_err": self.detect_err, "err_mode": self.err_mode,
+                "debug": self.debug}
+
+    def _save_settings(self):
+        try:
+            os.makedirs(os.path.dirname(settings_path()), exist_ok=True)
+            data = {k: v.get() for k, v in self._settings_vars().items()}
+            data["last_dirs"] = self.last_dirs
+            data["subs_langs"] = self.subs_langs
+            with open(settings_path(), "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1)
+        except Exception:
+            pass
+
+    def _load_settings(self):
+        try:
+            with open(settings_path(), encoding="utf-8") as f:
+                data = json.load(f)
+            for k, v in self._settings_vars().items():
+                if k in data:
+                    v.set(data[k])
+            self.last_dirs = dict(data.get("last_dirs") or {})
+            self.subs_langs = list(data.get("subs_langs") or [])
+            self._langs_changed()
+            self._debug_toggled()
+            if self.err_mode.get() not in ERR_MODES:
+                self.err_mode.set(list(ERR_MODES)[0])
+            if self.channels.get() not in CHANNEL_CHOICES:
+                self.channels.set(list(CHANNEL_CHOICES)[0])
+            if self.wdevice.get() not in SP.DEVICES:
+                self.wdevice.set(list(SP.DEVICES)[0])
+            if self.wmodel.get() not in SP.MODELS:
+                self.wmodel.set(list(SP.MODELS)[0])
+            self._fmt_changed()
+        except Exception:
+            pass
+
+    def _close(self):
+        if self.worker and self.worker.is_alive():
+            if not messagebox.askyesno(APP, "Es läuft noch ein Auftrag. Trotzdem beenden?"):
+                return
+            ff.CANCEL.set()
+        self._save_settings()
+        self.destroy()
+
+
+def main():
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()

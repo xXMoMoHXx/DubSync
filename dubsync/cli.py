@@ -1,0 +1,62 @@
+"""Kommandozeile (für Tests und Stapelbetrieb ohne Fenster)."""
+import argparse
+import sys
+
+from .pipeline import Job, run_job
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="dubsync", description="Deutsche Tonspur an englische Fassung anpassen")
+    ap.add_argument("--en", required=True)
+    ap.add_argument("--en-track", type=int, default=0)
+    ap.add_argument("--de", required=True)
+    ap.add_argument("--de-track", type=int, default=0)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--format", default="Wie anzupassende Spur (automatisch)")
+    ap.add_argument("--ref-lang", default="en")
+    ap.add_argument("--adj-lang", default="de")
+    ap.add_argument("--channels", default="auto")
+    ap.add_argument("--bitrate", default="")
+    ap.add_argument("--no-mkv", action="store_true")
+    ap.add_argument("--subs-file", default="")
+    ap.add_argument("--subs-track", type=int, default=None)
+    ap.add_argument("--subs-auto", default="", help="Sprachen für automatische Untertitel, z. B. de,fr")
+    ap.add_argument("--deepl-key", default="")
+    ap.add_argument("--whisper-model", default="small")
+    ap.add_argument("--no-speech", action="store_true", help="Übergänge nicht in Sprechpausen legen")
+    ap.add_argument("--ext", type=float, default=3.0)
+    ap.add_argument("--err-mode", default="keep", choices=["keep", "bridge", "smooth"])
+    ap.add_argument("--no-errors", action="store_true")
+    ap.add_argument("--no-reorder", action="store_true")
+    ap.add_argument("--project", default="")
+    ap.add_argument("--extra-tracks", default="", help="weitere Spuren der anzupassenden Datei, z. B. 1,2")
+    ap.add_argument("--adj-subs-track", type=int, default=None)
+    a = ap.parse_args(argv)
+    job = Job(en_path=a.en, en_track=a.en_track, de_path=a.de, de_track=a.de_track, out_dir=a.out,
+              fmt=a.format, channels=a.channels, bitrate=a.bitrate, mux_mkv=not a.no_mkv,
+              speech_cuts=not a.no_speech, speech_ext_s=a.ext, whisper_model=a.whisper_model,
+              deepl_key=a.deepl_key, ref_lang=a.ref_lang, adj_lang=a.adj_lang, err_mode=a.err_mode,
+              detect_errors=not a.no_errors, allow_reorder=not a.no_reorder, project_file=a.project,
+              extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()))
+    if a.adj_subs_track is not None:
+        job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
+    if a.subs_auto:
+        job.subs_mode, job.subs_langs = "auto", tuple(x.strip() for x in a.subs_auto.split(",") if x.strip())
+    elif a.subs_file:
+        job.subs_mode, job.subs_file = "file", a.subs_file
+    elif a.subs_track is not None:
+        job.subs_mode, job.subs_track = "track", a.subs_track
+    last = [-1]
+
+    def prog(d):
+        p = int(d["overall"] * 100)
+        if p != last[0] and p % 5 == 0:
+            last[0] = p
+            print(f"[{p:3d}%] Schritt {d['step_no']}/{d['n_steps']} {d['step']}: {d['detail']}", file=sys.stderr)
+
+    r = run_job(job, print, prog)
+    return r
+
+
+if __name__ == "__main__":
+    main()

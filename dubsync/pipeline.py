@@ -1,0 +1,1797 @@
+"""Gesamtablauf eines Auftrags: Analyse -> Feinabgleich -> Zusammenbau -> Ausgabe."""
+import os
+import shutil
+import subprocess
+import threading
+import time
+import wave
+from dataclasses import dataclass, asdict
+from fractions import Fraction
+
+import numpy as np
+
+from . import analysis as A
+from . import ff, output as O, report, speech as SP, translate as TR
+from .loudness import integrated_loudness
+
+
+@dataclass
+class Job:
+    en_path: str
+    en_track: int
+    de_path: str
+    de_track: int
+    out_dir: str
+    fmt: str = O.SAME_AS_GERMAN
+    bitrate: str = ""            # "" = automatisch
+    channels: str = "auto"       # auto | stereo | 5.1 | 7.1 | mono
+    sample_rate: int = 0         # 0 = automatisch (48 kHz bzw. wie Quelle)
+    loudness: bool = True
+    extra_gain_db: float = 0.0
+    tempo_auto: bool = True
+    allow_reorder: bool = True   # umgestellte Szenen erkennen (Suche im ganzen Film)
+    detect_errors: bool = True   # Empfangsfehler in der anzupassenden Spur suchen
+    err_mode: str = "keep"       # keep (übernehmen) | bridge (Referenz einsetzen) | smooth (glätten)
+    ts_gapfill: bool = True      # MPEG-TS: Lücken laut Zeitstempel auffüllen
+    keep_pitch: bool = False
+    mux_mkv: bool = True
+    video_path: str = ""         # "" = englische Quelle
+    keep_orig: bool = True
+    default_audio: int = 0       # 0 = neue Spur, n = n-te Original-Tonspur
+    out_name: str = ""           # "" = <englischer Name>.DE-angepasst
+    track_title: str = ""         # "" = "<Sprache> (angepasst)"
+    ref_lang: str = "en"          # Sprache der Referenz-Fassung (bestimmt Länge und Bild)
+    adj_lang: str = "de"          # Sprache der anzupassenden Fassung
+    subs_mode: str = "none"      # none | track | file | auto
+    subs_track: int = 0
+    subs_file: str = ""
+    subs_langs: tuple = ()        # Sprachen für automatisch erstellte Untertitel ("" = Zielsprache)
+    deepl_key: str = ""
+    speech_cuts: bool = True     # Übergänge in Sprechpausen legen
+    speech_ext_s: float = 3.0    # max. Verlängerung der englischen Stellen je Seite
+    whisper_model: str = "small"
+    whisper_device: str = "auto"  # auto | cuda | cpu | vulkan
+    extra_tracks: tuple = ()      # weitere Spuren der anzupassenden Datei (rel. Index), gleiche Schnittliste
+    adj_subs_mode: str = "none"   # Untertitel der anzupassenden Fassung mit anpassen: none | track | file
+    adj_subs_track: int = 0
+    adj_subs_file: str = ""
+    review: bool = True           # vor dem Schreiben prüfen (nur mit Fenster)
+    project_file: str = ""        # gespeicherte Analyse laden statt neu zu analysieren
+    save_project: bool = True     # Analyse als <Name>.dubsync.json speichern
+    debug: bool = False           # Debug-Protokoll zusätzlich als Datei speichern
+    chapters: bool = True
+    previews: bool = True
+    xfade_ms: float = 20.0
+    maxshift_min: float = 15.0
+
+    def label(self):
+        name = safe_name(self.out_name) or default_name(self.en_path, self.adj_lang)
+        return f"{os.path.basename(self.en_path)}  ⇐  {os.path.basename(self.de_path)}   →  {name}"
+
+
+def default_name(en_path, adj_lang="de"):
+    return os.path.splitext(os.path.basename(en_path))[0] + f".{adj_lang.upper()}-angepasst"
+
+
+TS_FIX = "aresample=async=1:min_hard_comp=0.005"   # Lücken laut Zeitstempel mit Stille füllen
+
+
+def en_pre(job):
+    return [TS_FIX] if getattr(job, "_en_ts", False) else []
+
+
+def de_pre(job, r, da):
+    return ([TS_FIX] if getattr(job, "_de_ts", False) else []) + A.tempo_filters(r, da["sample_rate"],
+                                                                                   job.keep_pitch)
+
+
+def RN(job):
+    return TR.lang_name(job.ref_lang)
+
+
+def AN(job):
+    return TR.lang_name(job.adj_lang)
+
+
+def track_title(job):
+    return job.track_title.strip() or f"{AN(job)} (angepasst)"
+
+
+def safe_name(name):
+    """Dateiname ohne Endung und ohne unter Windows verbotene Zeichen."""
+    name = (name or "").strip()
+    for ext in (".mkv", ".flac", ".ac3", ".eac3", ".dts", ".m4a", ".opus", ".mp3", ".wav"):
+        if name.lower().endswith(ext):
+            name = name[: -len(ext)]
+    name = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name)
+    return name.strip(" .")
+
+
+STEP_NAMES = {
+    "probe": "Dateien prüfen",
+    "en": "Englische Spur einlesen",
+    "de": "Deutsche Spur einlesen (Tempo prüfen)",
+    "offs": "Fehlende Szenen suchen",
+    "fine": "Feinabgleich auf die Millisekunde",
+    "errs": "Empfangsfehler suchen",
+    "speech": "Sprechpausen an den Übergängen erkennen",
+    "subs": "Untertitel erstellen",
+    "build": "Neue Tonspur zusammensetzen und kodieren",
+    "mux": "MKV erstellen",
+    "review": "Kontrolle vor dem Schreiben",
+}
+STEP_WEIGHTS = {"review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
+                "build": 38, "mux": 5}
+
+
+class Tracker:
+    """Fortschritt: aktueller Schritt + gesamt, jeweils mit Restzeit."""
+
+    def __init__(self, cb, keys, names=None):
+        self.cb, self.keys = cb, list(keys)
+        self.names = dict(STEP_NAMES, **(names or {}))
+        self.total_w = sum(STEP_WEIGHTS[k] for k in self.keys)
+        self.t0 = time.time()
+        self.key = None
+        self.ts = self.t0
+        self.detail = ""
+        self.last = 0.0
+
+    def begin(self, key, detail=""):
+        if key not in self.keys:
+            self.keys.append(key)
+            self.total_w += STEP_WEIGHTS[key]
+        now = time.time()
+        if self.key:
+            ff.dbg(f"[Schritt] „{self.names[self.key]}“ fertig nach {now - self.ts:.1f} s")
+        ff.dbg(f"[Schritt] ▶ {self.names[key]}" + (f" – {detail}" if detail else ""))
+        self.key, self.ts, self.detail = key, now, detail
+        self.update(0.0, detail)
+
+    def update(self, f, detail=None):
+        if detail:
+            self.detail = detail
+        f = max(0.0, min(1.0, f))
+        i = self.keys.index(self.key)
+        done = sum(STEP_WEIGHTS[k] for k in self.keys[:i])
+        overall = (done + STEP_WEIGHTS[self.key] * f) / self.total_w
+        overall = max(overall, self.last) if i >= 0 else overall
+        self.last = overall
+        now = time.time()
+        es, et = now - self.ts, now - self.t0
+        eta_s = es * (1 - f) / f if f > 0.03 and es > 2 else None
+        eta_t = et * (1 - overall) / overall if overall > 0.03 and et > 5 else None
+        self.cb(dict(overall=overall, step_no=i + 1, n_steps=len(self.keys), step=self.names[self.key],
+                     step_frac=f, detail=self.detail, eta_step=eta_s, eta_total=eta_t))
+
+    def part(self, a, b, detail=None):
+        """Funktion f -> update(a + (b-a) f) für Unterschritte."""
+        return lambda f, *x: self.update(a + (b - a) * max(0.0, min(1.0, f)), detail)
+
+
+# ---------------------------------------------------------------------------
+# Analyse
+# ---------------------------------------------------------------------------
+def _analyze(job, ea, da, log, T, forced_ratio=None):
+    T.begin("en", "Ton wird dekodiert und analysiert")
+    xe = ff.read_all_mono(job.en_path, ea["rel"], A.AN_SR, pre_filters=en_pre(job), expected_dur=ea["duration"],
+                          progress=T.part(0, 0.9))
+    E_dur = len(xe) / A.AN_SR
+    FE = A.features(xe)
+    del xe
+    FE16 = FE.astype(np.float16)
+    CE, FEf = A.coarse_feat(FE), A.fine_feat(FE)
+    del FE
+
+    feats = {}
+
+    def load_de(r, P2):
+        flt = de_pre(job, r, da)
+        xg = ff.read_all_mono(job.de_path, da["rel"], A.AN_SR, pre_filters=flt,
+                              expected_dur=(da["duration"] or ea["duration"]) * float(r), progress=P2)
+        G_dur = len(xg) / A.AN_SR
+        FG = A.features(xg)
+        del xg
+        feats["FG16"] = FG.astype(np.float16)
+        return A.coarse_feat(FG), A.fine_feat(FG), G_dur
+
+    r = Fraction(forced_ratio) if forced_ratio else Fraction(1)
+    tname = "manuell verfeinert" if forced_ratio else "keine"
+    T.begin("de", "Ton wird dekodiert und analysiert")
+    CG, FGf, G_dur = load_de(r, T.part(0, 0.5))
+    maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
+    if forced_ratio is None and job.tempo_auto:
+        T.update(0.5, "Tempo (PAL) wird geprüft")
+        r, tname = A.detect_tempo(CE, CG, maxshift, log)
+        if r != 1:
+            CG, FGf, G_dur = load_de(r, T.part(0.55, 1, "Spur wird mit Tempokorrektur neu gelesen"))
+            maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
+    T.begin("offs", "Versatzkurve wird berechnet")
+    chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0, 0.75), job.allow_reorder)
+    if job.tempo_auto:
+        drift, npairs = A.estimate_drift(chunks)
+        ff.dbg(f"[Tempo] Drift aus Versatzkurve: {drift * 1e6:+.1f} ppm ({npairs} Paare)")
+        if abs(drift) > 5e-5:
+            r = Fraction(float(r) / (1 + drift)).limit_denominator(20000)
+            tname = f"{tname}, nachjustiert"
+            log(f"Tempo nachjustiert: Faktor {float(r):.6f} (Drift {drift * 1e6:+.0f} ppm)")
+            CG, FGf, G_dur = load_de(r, T.part(0.75, 0.85, "Tempo nachjustiert – neu lesen"))
+            chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0.85, 0.97, "Versatzkurve wird neu berechnet"),
+                                      job.allow_reorder)
+    runs = A.build_runs(chunks, job.allow_reorder)
+    if not runs:
+        raise RuntimeError("Keine Übereinstimmung zwischen den Spuren gefunden. Sind es wirklich "
+                           "zwei Fassungen desselben Films?")
+    T.update(0.98, "Schnittstellen werden bestimmt")
+    good = sum(1 for c in chunks if c[1] is not None and c[2] >= A.THR)
+    log(f"{good} von {len(chunks)} Abschnitten zugeordnet, {len(runs)} zusammenhängende Bereiche.")
+
+    plan = []
+    for R in runs:
+        plan.append(dict(start=None, end=None, d=R.d / A.FPS, chunks=R.chunks, cut_in=None,
+                         cut_out=None, pure_in=False, kind_in=None, reorder=getattr(R, "reorder", False)))
+    plan[0]["start"] = max(0.0, -plan[0]["d"])
+    plan[-1]["end"] = min(E_dur, G_dur - plan[-1]["d"])
+    for k in range(len(runs) - 1):
+        RA, RB = runs[k], runs[k + 1]
+        L0 = max(0, RA.d - RB.d)
+        gap = RB.e0 - RA.e1
+        # Sprung zurück, der nicht durch eine Lücke in der Referenz erklärbar ist = umgestellte Szene
+        jump = L0 > gap + 2 * A.CHUNK
+        if jump:
+            L0 = 0
+        c1, c2, conf = A.find_cut(FEf, FGf, RA, RB, L0=L0)
+        pure = abs((c2 - c1) - L0) <= 50   # reine Einfügung bzw. reine Entfernung / Sprung
+        kind = "jump" if jump else ("insert" if L0 > 0 else "remove") if pure else "replace"
+        ff.dbg(f"[Schnitt] Bereich {k}→{k + 1}: Art {kind}, Versatz {RA.d / A.FPS:+.2f} → {RB.d / A.FPS:+.2f} s")
+        plan[k + 1]["kind_in"] = kind
+        if pure:
+            c2 = c1 + L0
+        plan[k]["end"] = c1 / A.FPS + A.FRAME_T0 - 0.5 / A.FPS
+        plan[k + 1]["start"] = c2 / A.FPS + A.FRAME_T0 - 0.5 / A.FPS
+        plan[k]["cut_out"] = plan[k + 1]["cut_in"] = conf
+        plan[k + 1]["pure_in"] = pure
+    for p in plan:
+        p["start"] = max(p["start"], -p["d"], 0.0)
+        p["end"] = min(p["end"], G_dur - p["d"], E_dur)
+        p["ncc"] = float(np.mean([c[2] for c in p["chunks"]]))
+    plan = [p for p in plan if p["end"] - p["start"] > 0.05]
+    for i, p in enumerate(plan):
+        p["pid"] = i            # feste Kennung (bleibt beim Aufteilen erhalten)
+        p["bid_out"] = i        # Kennung der Grenze nach diesem Bereich
+    valid = sum(1 for c in chunks if c[1] is not None or c[2] > 0) or 1
+    return dict(plan=plan, ratio=r, tempo_name=tname, E_dur=E_dur, G_dur=G_dur, chunks=chunks,
+                match_frac=good / valid,
+                FE16=FE16, FG16=feats.get("FG16"))
+
+
+def _inserts_from_plan(plan, E_dur):
+    """Englische Lücken: (key, start, end, run_before, run_after)."""
+    ins = []
+    t = 0.0
+    for k, p in enumerate(plan):
+        if p["start"] > t + 1e-4:
+            ins.append(("pre" if k == 0 else k - 1, t, p["start"], k - 1 if k else None, k))
+        t = max(t, p["end"])
+    if t < E_dur - 1e-4:
+        ins.append(("post", t, E_dur, len(plan) - 1, None))
+    return ins
+
+
+# ---------------------------------------------------------------------------
+# Feindurchgang (GCC-PHAT + Lautheit)
+# ---------------------------------------------------------------------------
+M = 0.08   # Suchrand für GCC in Sekunden
+ANCHOR = 2.0
+ANCHOR_EVERY = 20.0   # ein Messpunkt alle 20 s (findet auch kleine Versatzsprünge)
+CW = 0.35  # halbe Fensterbreite der Schnitt-Feinsuche (s)
+CM = 0.06  # Rand für Versatzkorrektur (s)
+
+
+def _snippet_pass(path, rel, filters, SR, layout, C, reqs, handler, P):
+    """Liest alle angeforderten Ausschnitte (start, länge, schlüssel) in einem Durchgang."""
+    reqs = sorted(reqs, key=lambda r: r[0])
+    if not reqs:
+        return
+    st = ff.PCMStream(ff.decode_cmd(path, rel, SR, layout=layout, pre_filters=filters), C,
+                      ring_samples=SR * 36)
+    try:
+        for i, (s, n, key) in enumerate(reqs):
+            handler(key, st.read(s, n))
+            P(i / len(reqs))
+    finally:
+        st.close()
+
+
+def _add_long(lst, s0, n, key, SR, maxlen=20):
+    """Lange Ausschnitte in Stücke ≤ maxlen Sekunden teilen (Ringpuffer)."""
+    step = int(maxlen * SR)
+    i = 0
+    while i < n:
+        lst.append((s0 + i, min(step, n - i), key + (i,)))
+        i += step
+
+
+def _speech_windows(plan, E_dur, ext):
+    """Fenster (Ausgabe-Zeit) für die Sprecherkennung an jedem Übergang."""
+    w = []
+    for k in range(len(plan) - 1):
+        a, b = plan[k]["end"], plan[k + 1]["start"]
+        dA, dB = plan[k]["d"], plan[k + 1]["d"]
+        w += [(("enA", k), "en", a - ext - 2, a + 2, 0.0), (("enB", k), "en", b - 2, b + ext + 2, 0.0),
+              (("deA", k), "de", a - ext - 2, a + 1, dA), (("deB", k), "de", b - 1, b + ext + 2, dB)]
+    if plan[0]["start"] > 0.05:
+        b, d = plan[0]["start"], plan[0]["d"]
+        w += [(("enB", "pre"), "en", b - 2, b + ext + 2, 0.0), (("deB", "pre"), "de", b - 1, b + ext + 2, d)]
+    if plan[-1]["end"] < E_dur - 0.05:
+        a, d = plan[-1]["end"], plan[-1]["d"]
+        w += [(("enA", "post"), "en", a - ext - 2, a + 2, 0.0), (("deA", "post"), "de", a - ext - 2, a + 1, d)]
+    return [x for x in w if x[3] > x[2]]
+
+
+def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=False):
+    T.begin("fine", "Messpunkte werden gelesen")
+    plan = res["plan"]
+    r = res["ratio"]
+    de_flt = de_pre(job, r, da)
+    en_req, de_req = [], []
+    for k, p in enumerate(plan):
+        p["anchors"] = []
+        lo, hi = p["start"] + 0.3, p["end"] - ANCHOR - 0.3
+        if hi <= lo:
+            continue
+        cands = [(e / A.FPS + 4.0, c) for e, d, c in p["chunks"]]
+        cands = [x for x in cands if lo <= x[0] <= hi]
+        if not cands:
+            cands = [((lo + hi) / 2, 0.0)]
+        nb = max(8, int((hi - lo) / ANCHOR_EVERY))
+        edges = np.linspace(lo, hi + 1e-6, nb + 1)
+        chosen = []
+        for i in range(nb):
+            inb = [x for x in cands if edges[i] <= x[0] < edges[i + 1]]
+            if inb:
+                chosen.append(max(inb, key=lambda x: x[1])[0])
+        for i, t in enumerate(chosen):
+            en_req.append((int(round(t * SR)), int(ANCHOR * SR), ("xc", k, i)))
+            de_req.append((int(round((t + p["d"] - M) * SR)), int((ANCHOR + 2 * M) * SR), ("xc", k, i)))
+            p["anchors"].append([t, None, None])
+    # Schnittstellen-Feinsuche: Ausschnitte um jede reine Einfügung/Entfernung
+    cut_req = {}
+    nreq = int((2 * CW + 2 * CM) * SR)
+    for k in range(len(plan) - 1):
+        Ap, Bp = plan[k], plan[k + 1]
+        if not Bp.get("pure_in"):
+            continue
+        L = Ap["d"] - Bp["d"] if Bp.get("kind_in") == "insert" else 0.0
+        c = Ap["end"]
+        if L > 0:   # Englisch hat mehr: deutsche Spur läuft durch
+            spec = {"x": ("de", c + Ap["d"]), "a": ("en", c), "b": ("en", c + L)}
+        else:       # Deutsch hat mehr: englische Spur läuft durch
+            spec = {"x": ("en", c), "a": ("de", c + Ap["d"]), "b": ("de", c + Bp["d"])}
+        cut_req[k] = (L, spec)
+        for role, (which, t) in spec.items():
+            s0 = int(round((t - CW - CM) * SR))
+            (en_req if which == "en" else de_req).append((s0, nreq, ("cut", k, role)))
+            spec[role] = (which, t, s0)
+
+    if job.loudness:
+        for key, a, b, kb, ka in _inserts_from_plan(plan, res["E_dur"]):
+            for side, kk in (("vor", kb), ("nach", ka)):
+                if kk is None:
+                    continue
+                p = plan[kk]
+                s, e = (max(p["start"], a - 30), a) if side == "vor" else (b, min(p["end"], b + 30))
+                if e - s < 3:
+                    continue
+                en_req.append((int(s * SR), int((e - s) * SR), ("ld", key, side)))
+                de_req.append((int((s + p["d"]) * SR), int((e - s) * SR), ("ld", key, side)))
+    ext = max(0.0, float(job.speech_ext_s))
+    res["speech_win"] = {}
+    if want_speech or want_subs:
+        for wid, which, t0, t1, d in _speech_windows(plan, res["E_dur"], ext):
+            t0 = max(t0, -d, 0.0)
+            if t1 <= t0 + 0.3:
+                continue
+            res["speech_win"][wid] = dict(which=which, t0=t0, t1=t1, parts={})
+            _add_long(en_req if which == "en" else de_req, int(round((t0 + d) * SR)), int((t1 - t0) * SR),
+                      ("sp", wid), SR)
+    if want_subs:
+        for key, a, b, kb, ka in _inserts_from_plan(plan, res["E_dur"]):
+            t0, t1 = max(0.0, a - ext - 1.5), min(res["E_dur"], b + ext + 1.5)
+            res["speech_win"][("sa", key)] = dict(which="en", t0=t0, t1=t1, parts={})
+            _add_long(en_req, int(round(t0 * SR)), int((t1 - t0) * SR), ("sp", ("sa", key)), SR)
+    store = {"en": {}, "de": {}}
+
+    def handler_for(which):
+        def h(key, data):
+            if key[0] == "sp":
+                res["speech_win"][key[1]]["parts"][key[2]] = SP.resample_to_16k(data.mean(1), SR)
+                return
+            if key[0] == "xc":
+                store[which][key] = data.mean(1).copy()
+            elif key[0] == "cut":
+                store[which][key] = data.copy()
+            else:
+                store[which][key] = integrated_loudness(data, SR)
+        return h
+
+    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler_for("en"),
+                  T.part(0, 0.5, f"Referenz ({RN(job)}): Messpunkte"))
+    _snippet_pass(job.de_path, da["rel"], de_flt, SR, layout, C, de_req, handler_for("de"),
+                  T.part(0.5, 1, f"Anzupassende Spur ({AN(job)}): Messpunkte"))
+    for wid, w in res["speech_win"].items():  # Teilstücke zusammensetzen
+        w["audio"] = np.concatenate([w["parts"][k] for k in sorted(w["parts"])]) if w["parts"] \
+            else np.zeros(0, np.float32)
+        del w["parts"]
+
+    # Versatz je Bereich
+    pts = []
+    for k, p in enumerate(plan):
+        vals = []
+        for i, an in enumerate(p["anchors"]):
+            e = store["en"].get(("xc", k, i))
+            g = store["de"].get(("xc", k, i))
+            if e is None or g is None or np.abs(e).max() < 1e-5:
+                continue
+            lag, q = A.gcc_lag(e, g)
+            if lag < 2 or lag > len(g) - len(e) - 2:   # Treffer am Rand = ungültig
+                q = 0.0
+            df = p["d"] - M + lag / SR
+            an[1], an[2] = df, q
+            ff.dbg(f"[Fein] Bereich {k}: Messpunkt {an[0]:.1f} s → Versatz {df * 1000:+.3f} ms, Güte {q:.1f}"
+                   + ("" if q > 7 and abs(df - p["d"]) < 0.045 else " (verworfen)"))
+            if q > 7 and abs(df - p["d"]) < 0.045:
+                vals.append(df)
+                pts.append((k, an[0], df))
+        if vals:
+            p["d_fine"] = float(np.median(vals))
+            p["d_spread_ms"] = float(np.median(np.abs(np.array(vals) - p["d_fine"])) * 1000)
+            p["n_anchor"] = len(vals)
+        else:
+            p["d_fine"] = p["d"]
+            p["d_spread_ms"] = None
+            p["n_anchor"] = 0
+    # Schnittstellen auf die Millisekunde
+    for k, (L, spec) in cut_req.items():
+        Ap, Bp = plan[k], plan[k + 1]
+        dfA, dfB = Ap["d_fine"], Bp["d_fine"]
+        sig = {}
+        for role, (which, t, s0) in spec.items():
+            data = store[which].get(("cut", k, role))
+            if data is None:
+                break
+            # exakte Position mit Fein-Versatz (statt grobem Versatz)
+            if L > 0:
+                t2 = {"x": t - Ap["d"] + dfA, "a": t, "b": t - (Ap["d"] - Bp["d"]) + (dfA - dfB)}[role]
+            else:
+                t2 = {"x": t, "a": t - Ap["d"] + dfA, "b": t - Bp["d"] + dfB}[role]
+            off = int(round((t2 - CW) * SR)) - s0
+            n = int(2 * CW * SR)
+            if off < 0 or off + n > len(data):
+                break
+            sig[role] = data[off:off + n]
+        if len(sig) < 3:
+            continue
+        pos, strength = A.refine_cut(sig["x"], sig["a"], sig["b"], SR,
+                                     use_side=ea["channels"] >= 6 and da["channels"] >= 6)
+        if strength <= 0:
+            continue
+        shift = pos / SR - CW
+        ff.dbg(f"[Fein] Schnitt {k}: um {shift * 1000:+.1f} ms korrigiert (Stärke {strength:.1f})")
+        Ap["end"] = Ap["end"] + shift
+        Ap["cut_refined_ms"] = shift * 1000
+        Bp["start"] = Ap["end"] + (max(0.0, dfA - dfB) if L > 0 else 0.0)
+    # Drift (Tempo minimal falsch?) – aus aufeinanderfolgenden Messpunkten, Versatzsprünge ausgenommen
+    slope = 0.0
+    num = den = 0.0
+    for k in set(x[0] for x in pts):
+        seq = sorted((x[1], x[2]) for x in pts if x[0] == k)
+        for (t1, d1), (t2, d2) in zip(seq, seq[1:]):
+            if abs(d2 - d1) < STEP_THR and t2 > t1:
+                num += d2 - d1
+                den += t2 - t1
+    if den > 300:
+        slope = num / den
+    res["slope"] = slope
+    ff.dbg(f"[Fein] Restdrift {slope * 1e6:+.2f} ppm")
+    for k_, v_ in store["en"].items():
+        if k_[0] == "ld":
+            ff.dbg(f"[Lautheit] {k_[1]} {k_[2]}: Englisch {v_} LUFS, Deutsch {store['de'].get(k_)} LUFS")
+    res["loud"] = {k: (store["en"].get(k), store["de"].get(k)) for k in store["en"] if k[0] == "ld"}
+    return slope
+
+
+# ---------------------------------------------------------------------------
+# Empfangsfehler
+# ---------------------------------------------------------------------------
+STEP_THR = 0.25e-3      # ab 0,25 ms gilt ein Versatzsprung als Fehler (Zeitverlust/Zusatzdaten)
+
+
+def _find_steps(p):
+    good = sorted((an[0], an[1]) for an in p.get("anchors", [])
+                  if an[1] is not None and an[2] and an[2] > 7 and abs(an[1] - p["d"]) < 0.045)
+    steps = []
+    if len(good) < 2:
+        return steps
+    level = good[0][1]
+    for i in range(1, len(good)):
+        t, df = good[i]
+        if abs(df - level) > STEP_THR:
+            nxt_ok = i + 1 == len(good) or abs(good[i + 1][1] - df) < 0.15e-3
+            if nxt_ok:
+                steps.append(dict(t1=good[i - 1][0], t2=t, dA=level, dB=df))
+                level = df
+        else:
+            level = 0.7 * level + 0.3 * df
+    return steps
+
+
+def _run_levels(p, steps):
+    """Versatz je Teilbereich (Median der Messpunkte zwischen den Sprüngen)."""
+    good = [(an[0], an[1]) for an in p.get("anchors", [])
+            if an[1] is not None and an[2] and an[2] > 7 and abs(an[1] - p["d"]) < 0.045]
+    cuts = [st["pe"] for st in steps]
+    lv = []
+    for i in range(len(cuts) + 1):
+        lo = cuts[i - 1] if i else -1e9
+        hi = cuts[i] if i < len(cuts) else 1e9
+        v = [df for t, df in good if lo < t + ANCHOR / 2 < hi]
+        lv.append(float(np.median(v)) if v else (steps[i - 1]["dB"] if i else steps[0]["dA"]))
+    return lv
+
+
+def _feature_glitches(FE, FG, t0, t1, d):
+    """Aussetzer (Ton bricht ein) und Knackser in der anzupassenden Spur, die es in der Referenz
+    an derselben Stelle nicht gibt. Zeiten in Ausgabe-Zeit."""
+    x0, x1 = int((t0 + 0.6) * A.FPS), int((t1 - 0.6) * A.FPS)
+    dfr = int(round(d * A.FPS))
+    if x1 - x0 < 50:
+        return []
+    xs = np.arange(max(0, x0), min(x1, FE.shape[0]))
+    gs = xs + dfr
+    ok = (gs >= 0) & (gs < FG.shape[0])
+    xs, gs = xs[ok], gs[ok]
+    if len(xs) < 50:
+        return []
+    E = FE[xs].astype(np.float32)
+    G = FG[gs].astype(np.float32)
+    tE = np.log10((10.0 ** E).sum(1) + 1e-9)
+    tG = np.log10((10.0 ** G).sum(1) + 1e-9)
+    mv = lambda v, w: A._movavg(v[None, :], w)[0]
+
+    def floor(v):
+        """Ruhepegel: leiseste normale Stellen in 2–6 s Abstand (ohne die eigene Umgebung)."""
+        nb = len(v) // 100
+        if nb < 3:
+            return np.full(len(v), v.min())
+        blk = np.sort(v[:nb * 100].reshape(nb, 100), axis=1)[:, 3]
+        f = np.full(nb, np.inf)
+        for dd in range(2, 7):
+            f[dd:] = np.minimum(f[dd:], blk[:-dd])
+            f[:-dd] = np.minimum(f[:-dd], blk[dd:])
+        f[~np.isfinite(f)] = blk.min()
+        f = np.repeat(f, 100)
+        return np.concatenate([f, np.full(len(v) - len(f), f[-1])])
+    fG, fE = floor(tG), floor(tE)
+    mG = mv(tG, 101)
+    active = mG > np.percentile(tG, 25)
+    # Aussetzer: deutlich (≥ 15 dB) leiser als die leisesten normalen Stellen der Umgebung,
+    # während die Referenz an derselben Stelle normal weiterläuft
+    drop = (tG < fG - 1.5) & (tE > fE - 0.3)
+    rG = G - A._movavg(G.T, 21).T
+    rE = E - A._movavg(E.T, 21).T
+    # Knackser: sehr kurzer, breitbandiger Sprung (v. a. in den Höhen), den die Referenz nicht hat
+    click = ((rG[:, -8:] > 1.5).mean(1) >= 0.75) & ((rG > 0.8).mean(1) >= 0.5) & \
+        ((rE[:, -8:] > 0.5).mean(1) < 0.25) & active
+    out = []
+    for kind, mask, maxlen in (("dropout", drop, 300), ("click", click, 3)):
+        idx = np.flatnonzero(mask)
+        if not len(idx):
+            continue
+        groups = np.split(idx, np.flatnonzero(np.diff(idx) > 2) + 1)
+        for g in groups:
+            if len(g) > maxlen:
+                continue
+            a = xs[g[0]] / A.FPS + A.FRAME_T0 - 0.012
+            b = xs[g[-1]] / A.FPS + A.FRAME_T0 + 0.012
+            out.append(dict(type=kind, at=float(a), end=float(b), ms=(b - a) * 1000))
+    return out
+
+
+def _detect_errors(job, ea, da, res, SR, layout, C, log, T, warns):
+    T.begin("errs", "Versatzsprünge werden gesucht")
+    plan = res["plan"]
+    errors = []
+    steps_by = {}
+    for k, p in enumerate(plan):
+        st = _find_steps(p)
+        if st:
+            steps_by[k] = st
+            for x in st:
+                ff.dbg(f"[Fehler] Bereich {k}: Versatzsprung zwischen {x['t1']:.1f} und {x['t2']:.1f} s: "
+                       f"{x['dA'] * 1000:+.3f} → {x['dB'] * 1000:+.3f} ms")
+    # Sprünge genau verorten (eigener Lesedurchgang)
+    if steps_by:
+        en_req, de_req = [], []
+        for k, sts in steps_by.items():
+            for n, x in enumerate(sts):
+                ws = max(x["t1"], x["t2"] - 28)
+                we = x["t2"] + ANCHOR
+                x["ws"], x["we"] = ws, we
+                lo = min(x["dA"], x["dB"]) - 0.06
+                hi = max(x["dA"], x["dB"]) + 0.06
+                x["gs0"] = int(round((ws + lo) * SR))
+                en_req.append((int(round(ws * SR)), int((we - ws) * SR), ("st", k, n)))
+                de_req.append((x["gs0"], int((we - ws + hi - lo) * SR), ("st", k, n)))
+        store = {"en": {}, "de": {}}
+        _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req,
+                      lambda key, d_: store["en"].__setitem__(key, d_), T.part(0.1, 0.4, "Referenz lesen"))
+        _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req,
+                      lambda key, d_: store["de"].__setitem__(key, d_), T.part(0.4, 0.7, "Anzupassende Spur lesen"))
+        for k, sts in steps_by.items():
+            for n, x in enumerate(sts):
+                xe = store["en"].get(("st", k, n))
+                g = store["de"].get(("st", k, n))
+                pe = (x["t1"] + x["t2"]) / 2
+                sure = False
+                if xe is not None and g is not None:
+                    L = len(xe)
+                    oa = int(round((x["ws"] + x["dA"]) * SR)) - x["gs0"]
+                    ob = int(round((x["ws"] + x["dB"]) * SR)) - x["gs0"]
+                    if min(oa, ob) >= 0 and max(oa, ob) + L <= len(g):
+                        pos, strength = A.refine_cut(xe, g[oa:oa + L], g[ob:ob + L], SR,
+                                                     use_side=ea["channels"] >= 6 and da["channels"] >= 6)
+                        if strength > 0:
+                            pe, sure = x["ws"] + pos / SR, True
+                x["pe"] = pe
+                X = (x["dA"] - x["dB"]) * 1000
+                kind = "loss" if X > 0 else "gain"
+                e = dict(type=kind, at=pe, end=pe + max(0.0, X / 1000), ms=abs(X), sure=sure,
+                         action={"keep": "übernommen (Stille in richtiger Länge)",
+                                 "bridge": "Referenz eingesetzt", "smooth": "geglättet"}[job.err_mode]
+                         if kind == "loss" else "entfernt")
+                errors.append(e)
+                ff.dbg(f"[Fehler] {'Zeitverlust' if kind == 'loss' else 'Zusatzdaten'} {abs(X):.2f} ms bei "
+                       f"{ff.fmt_time(pe)}" + ("" if sure else " (Position unsicher)"))
+        # Bereiche an den Sprüngen aufteilen
+        new = []
+        for k, p in enumerate(plan):
+            sts = steps_by.get(k)
+            if not sts:
+                new.append(p)
+                continue
+            sts = sorted(sts, key=lambda x: x["pe"])
+            lv = _run_levels(p, sts)
+            for i in range(len(sts) + 1):
+                q = dict(p)
+                q["d_fine"] = lv[i]
+                q["start"] = p["start"] if i == 0 else sts[i - 1]["pe"]
+                q["end"] = p["end"] if i == len(sts) else sts[i]["pe"]
+                if i > 0:
+                    q["kind_in"] = "loss" if lv[i - 1] > lv[i] else "gain"
+                    q["err"] = next(e for e in errors if abs(e["at"] - sts[i - 1]["pe"]) < 1e-9)
+                    q["pure_in"] = True
+                if i < len(sts):
+                    q["bid_out"] = None
+                new.append(q)
+        res["plan"] = plan = new
+    # Aussetzer / Knackser ohne Zeitverlust
+    T.update(0.75, "Aussetzer und Knackser werden gesucht")
+    FE, FG = res.get("FE16"), res.get("FG16")
+    if FE is not None and FG is not None:
+        for p in plan:
+            gl = _feature_glitches(FE, FG, p["start"], p["end"], p["d_fine"])
+            for g in gl:
+                g["action"] = "übernommen"
+                ff.dbg(f"[Fehler] {'Aussetzer' if g['type'] == 'dropout' else 'Knackser'} {g['ms']:.0f} ms "
+                       f"bei {ff.fmt_time(g['at'])}")
+            errors += gl
+    errors.sort(key=lambda e: e["at"])
+    res["errors"] = errors
+    names = {"loss": "Zeitverlust", "gain": "Zusatzdaten", "dropout": "Aussetzer", "click": "Knackser"}
+    if errors:
+        log(f"Empfangsfehler in der anzupassenden Spur: {len(errors)} gefunden "
+            f"(Behandlung: {dict(keep='übernehmen', bridge='Referenz einsetzen', smooth='glätten')[job.err_mode]}).")
+        for e in errors[:30]:
+            log(f"  {names[e['type']]} bei {ff.fmt_time(e['at'])}: {e['ms']:.1f} ms")
+        if len(errors) > 30:
+            log(f"  … und {len(errors) - 30} weitere (siehe Bericht)")
+    else:
+        log("Keine Empfangsfehler gefunden.")
+    T.update(1.0)
+
+
+# ---------------------------------------------------------------------------
+# Schnittliste
+# ---------------------------------------------------------------------------
+def _segments_sec(res, err_mode="keep"):
+    """Schnittliste in Sekunden (Zeitachse der Referenz-Spur)."""
+    plan = res["plan"]
+    E_dur = res["E_dur"]
+    # reine Einfügungen exakt schließen (deutsche Spur läuft lückenlos weiter)
+    for k in range(1, len(plan)):
+        A_, B_ = plan[k - 1], plan[k]
+        if B_.get("kind_in") == "loss":
+            B_["start"] = A_["end"] + max(0.0, A_["d_fine"] - B_["d_fine"])
+        elif B_.get("kind_in") == "gain":
+            B_["start"] = A_["end"]
+        elif B_.get("pure_in"):
+            if B_.get("kind_in") == "insert":
+                B_["start"] = A_["end"] + max(0.0, A_["d_fine"] - B_["d_fine"])
+            else:
+                B_["start"] = A_["end"]
+    segs = []
+    t = 0.0
+    for k, p in enumerate(plan):
+        st = max(p["start"], t)
+        if st > t + 1e-6:
+            key = "pre" if k == 0 else plan[k - 1]["bid_out"]
+            if p.get("kind_in") == "loss":
+                err = p["err"]
+                if err_mode == "keep":
+                    segs.append(dict(src="sil", a=t, b=st, key=key, keep_short=True, err=err))
+                elif err_mode == "smooth" and st - t <= 0.08:
+                    mid = (t + st) / 2         # Lücke durch weiche Überblendung schließen
+                    if segs:
+                        segs[-1]["b"] = mid
+                    st = mid
+                    p["xf_in"] = (st - t) * 2 + 0.03
+                else:
+                    segs.append(dict(src="en", a=t, b=st, key=key, keep_short=True, glitch=True, err=err,
+                                     xf=0.01 if err_mode == "bridge" else 0.03))
+            else:
+                segs.append(dict(src="en", a=t, b=st, key=key))
+        if p["end"] > st:
+            segs.append(dict(src="de", a=st, b=p["end"], d=p["d_fine"], run=k, pid=p["pid"], bid=p["bid_out"],
+                             reorder=p.get("reorder", False)))
+            if p.get("xf_in"):
+                segs[-1]["xf"] = p["xf_in"]
+            elif p.get("kind_in") == "gain":
+                segs[-1]["xf"] = 0.02
+            t = p["end"]
+    if t < E_dur - 1e-4:
+        segs.append(dict(src="en", a=t, b=E_dur, key="post"))
+    # Aussetzer/Knackser ohne Zeitverlust: durch Referenz ersetzen (außer "übernehmen")
+    if err_mode != "keep":
+        for g in [e for e in res.get("errors", []) if e["type"] in ("dropout", "click")]:
+            pad = 0.02 if err_mode == "bridge" else 0.03
+            a, b = g["at"] - pad, g["end"] + pad
+            for i, sg in enumerate(segs):
+                if sg["src"] == "de" and sg["a"] + 0.05 < a and b < sg["b"] - 0.05:
+                    left = dict(sg, b=a)
+                    right = dict(sg, a=b)
+                    right.pop("xf", None)
+                    patch = dict(src="en", a=a, b=b, key=sg["bid"], glitch=True, keep_short=True, err=g,
+                                 xf=0.01 if err_mode == "bridge" else 0.03)
+                    right["xf"] = patch["xf"]
+                    segs[i:i + 1] = [left, patch, right]
+                    g["action"] = "Referenz eingesetzt" if err_mode == "bridge" else "geglättet"
+                    break
+    return segs
+
+
+def _loud_diffs(res):
+    diffs = {}
+    for (kind, key, side), (le, lg) in res.get("loud", {}).items():
+        if le is not None and lg is not None:
+            diffs.setdefault(key, []).append(lg - le)
+    alld = [v for vs in diffs.values() for v in vs]
+    return diffs, (float(np.median(alld)) if alld else 0.0)
+
+
+def _finalize(segs, res, SR, xfade_ms, extra_gain, use_loud):
+    """Samplegenau machen, zu kurze Stücke zusammenlegen, Pegel festlegen."""
+    diffs, glob = _loud_diffs(res)
+    xmin = xfade_ms / 1000
+    for s in segs:
+        s.setdefault("xf", xmin)
+        s["n0"] = int(round(s["a"] * SR))
+        s["n1"] = int(round(s["b"] * SR))
+    out = []
+    for s in segs:
+        minlen = int((s["xf"] + 0.03) * SR) + 2
+        if s["n1"] - s["n0"] < minlen and out and not s.get("keep_short") and not out[-1].get("keep_short"):
+            out[-1]["n1"] = s["n1"]
+            out[-1]["b"] = s["b"]
+        else:
+            out.append(s)
+    if len(out) > 1 and out[0]["n1"] - out[0]["n0"] < int(0.05 * SR):
+        out[1]["n0"], out[1]["a"] = 0, 0.0
+        out.pop(0)
+    # Überblendung darf nicht länger als die halbe Länge der Nachbarn sein
+    for i, s in enumerate(out):
+        if i == 0:
+            s["xf"] = 0.0
+            continue
+        lim = min(out[i - 1]["n1"] - out[i - 1]["n0"], s["n1"] - s["n0"]) / SR
+        s["xf"] = max(0.0, min(s["xf"], lim * 0.9))
+    for s in out:
+        if s["src"] == "sil":
+            s["src0"], s["gain"] = s["n0"], 0.0
+            ff.dbg(f"[Schnittliste] STILLE {ff.fmt_time(s['a'])}–{ff.fmt_time(s['b'])} (Empfangsfehler übernommen)")
+            continue
+        if s["src"] == "de":
+            s["src0"] = int(round((s["a"] + s["d"]) * SR))
+            s["gain"] = 0.0
+            ff.dbg(f"[Schnittliste] DE {ff.fmt_time(s['a'])}–{ff.fmt_time(s['b'])}  Samples {s['n0']}–{s['n1']}  "
+                   f"Quelle ab {s['src0']} (Versatz {s['d'] * 1000:+.3f} ms)  Überblendung {s['xf'] * 1000:.0f} ms")
+        else:
+            s["src0"] = s["n0"]
+            g = 0.0
+            if use_loud:
+                vs = diffs.get(s["key"])
+                g = float(np.mean(vs)) if vs else glob
+                g = max(-20.0, min(20.0, g))
+            s["gain"] = g + extra_gain
+            ff.dbg(f"[Schnittliste] EN {ff.fmt_time(s['a'])}–{ff.fmt_time(s['b'])}  Samples {s['n0']}–{s['n1']}  "
+                   f"Pegel {s['gain']:+.2f} dB  Überblendung {s['xf'] * 1000:.0f} ms"
+                   + ("  (Brücke)" if s.get("bridge") else ""))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Übergänge in Sprechpausen
+# ---------------------------------------------------------------------------
+def _clear(iv, t):
+    """Abstand von t zur nächsten Sprache (0 = mitten in Sprache)."""
+    d = 10.0
+    for s, e in iv:
+        if s <= t <= e:
+            return 0.0
+        d = min(d, abs(t - s), abs(t - e))
+    return d
+
+
+def _best_cut(lo, hi, t0, ivG, ivE):
+    """Bester Schnittpunkt in [lo, hi] – möglichst in einer Pause beider Sprachen, nah an t0."""
+    if hi < lo:
+        lo = hi = t0
+    grid = np.unique(np.concatenate([np.arange(lo, hi + 1e-9, 0.01), [t0]]))
+    best = None
+    for t in grid:
+        cg, ce = _clear(ivG, t), _clear(ivE, t)
+        c = (10 if cg == 0 else 0) + (5 if ce == 0 else 0) + 0.5 * abs(t - t0) \
+            - min(cg, 0.15) - 0.5 * min(ce, 0.15)
+        if best is None or c < best[1]:
+            best = (float(t), c, cg, ce)
+    return best
+
+
+def _xf_for(cg, ce, xmin):
+    cl = min(cg, ce)
+    if cg == 0:
+        return 0.2                     # mitten in deutscher Sprache: weich überblenden
+    return float(np.clip(1.6 * cl, xmin, 0.12))
+
+
+def _speech_transitions(job, res, segs, log, T, warns):
+    """Verschiebt die Grenzen der englischen Stellen in Sprechpausen."""
+    T.begin("speech", "Spracherkennung wird vorbereitet")
+    win = res.get("speech_win", {})
+    model = None
+    use_w = SP.whisper_available()
+    if use_w:
+        try:
+            T.update(0.0, "Whisper-Modell wird geladen (beim ersten Mal Download)")
+            model = SP.get_model(job.whisper_model, log, job.whisper_device,
+                                  progress=lambda f, t: T.update(0.3 * f, t))
+        except ff.Cancelled:
+            raise
+        except Exception as e:
+            warns.append(f"Whisper-Modell konnte nicht geladen werden ({e}) – nur einfache Pausenerkennung.")
+    else:
+        warns.append("Spracherkennung (faster-whisper) ist nicht installiert – nur einfache Pausenerkennung.")
+    masks = {}
+    ids = [w for w in win if w[0] != "sa"]
+    for n, wid in enumerate(ids):
+        w = win[wid]
+        T.update(0.3 + 0.7 * n / max(1, len(ids)), f"Übergang {n // 4 + 1}: "
+                                       f"{AN(job) if w['which'] == 'de' else RN(job)} wird erkannt")
+        iv, words = SP.speech_mask(w["audio"], job.adj_lang if w["which"] == "de" else job.ref_lang, model)
+        ff.dbg(f"[Sprache] Fenster {wid} ({w['which']}) {ff.fmt_time(w['t0'])}–{ff.fmt_time(w['t1'])}: "
+               + " ".join(t for s_, e_, t, p_ in words).strip()[:300])
+        masks[wid] = [(s + w["t0"], e + w["t0"]) for s, e in iv]
+        w["words"] = [(s + w["t0"], e + w["t0"], t) for s, e, t, p in words]
+    ext = max(0.0, float(job.speech_ext_s))
+    xmin = job.xfade_ms / 1000
+    info = []
+    segs = list(segs)
+    i = 0
+    while i < len(segs):
+        s = segs[i]
+        prev = segs[i - 1] if i > 0 else None
+        nxt = segs[i + 1] if i + 1 < len(segs) else None
+        if s["src"] == "en" and not s.get("glitch"):
+            key = s["key"]
+            if prev is not None and prev["src"] == "de":
+                ivG, ivE = masks.get(("deA", key)), masks.get(("enA", key))
+                if ivG is not None or ivE is not None:
+                    t, c, cg, ce = _best_cut(max(prev["a"] + 0.5, s["a"] - ext), s["a"], s["a"], ivG or [], ivE or [])
+                    info.append(dict(at=t, moved=t - s["a"], de_speech=cg == 0, en_speech=ce == 0, kind="Start"))
+                    ff.dbg(f"[Übergang] Start Englisch: {ff.fmt_time(s['a'])} → {ff.fmt_time(t)} "
+                           f"(Kosten {c:.2f}, Abstand dt. Sprache {cg * 1000:.0f} ms, engl. {ce * 1000:.0f} ms)")
+                    prev["b"] = s["a"] = t
+                    s["xf"] = _xf_for(cg, ce, xmin)
+                    s["moved_in"] = info[-1]
+            if nxt is not None and nxt["src"] == "de":
+                ivG, ivE = masks.get(("deB", key)), masks.get(("enB", key))
+                if ivG is not None or ivE is not None:
+                    t, c, cg, ce = _best_cut(s["b"], min(nxt["b"] - 0.5, s["b"] + ext), s["b"], ivG or [], ivE or [])
+                    info.append(dict(at=t, moved=t - s["b"], de_speech=cg == 0, en_speech=ce == 0, kind="Ende"))
+                    ff.dbg(f"[Übergang] Ende Englisch: {ff.fmt_time(s['b'])} → {ff.fmt_time(t)} "
+                           f"(Kosten {c:.2f}, Abstand dt. Sprache {cg * 1000:.0f} ms, engl. {ce * 1000:.0f} ms)")
+                    s["b"] = nxt["a"] = t
+                    nxt["xf"] = _xf_for(cg, ce, xmin)
+                    s["moved_out"] = info[-1]
+        elif s["src"] == "de" and nxt is not None and nxt["src"] == "de" and abs(nxt["a"] - s["b"]) < 1e-6 \
+                and s.get("bid") is not None:
+            # deutsche Szene entfernt: Schnitt Deutsch -> Deutsch
+            k = s["bid"]
+            c0 = s["b"]
+            ivA, ivB = masks.get(("deA", k)), masks.get(("deB", k))
+            ivE = (masks.get(("enA", k)) or []) + (masks.get(("enB", k)) or [])
+            if ivA is not None and ivB is not None:
+                inA, inB = _clear(ivA, c0 - 0.02) == 0, _clear(ivB, c0 + 0.02) == 0
+                if inA or inB:
+                    t1, c1, g1, e1 = _best_cut(max(s["a"] + 0.5, c0 - ext), c0, c0, ivA, ivE)
+                    t2, c2, g2, e2 = _best_cut(c0, min(nxt["b"] - 0.5, c0 + ext), c0, ivB, ivE)
+                    if c1 + c2 < 9 and t2 - t1 > 0.05:
+                        br = dict(src="en", a=t1, b=t2, key=k, bridge=True, xf=_xf_for(g1, e1, xmin))
+                        s["b"] = t1
+                        nxt["a"] = t2
+                        nxt["xf"] = _xf_for(g2, e2, xmin)
+                        segs.insert(i + 1, br)
+                        info.append(dict(at=t1, moved=t1 - c0, de_speech=g1 == 0, en_speech=e1 == 0,
+                                         kind="Brücke"))
+                        log(f"  Schnitt bei {ff.fmt_time(c0)} lag mitten in Sprache ({AN(job)}) – Brücke ({RN(job)}) "
+                            f"{ff.fmt_time(t1)} – {ff.fmt_time(t2)} eingesetzt.")
+                        i += 2
+                        continue
+                    nxt["xf"] = 0.2
+                else:
+                    nxt["xf"] = _xf_for(min(_clear(ivA, c0), _clear(ivB, c0)), 10, xmin)
+        i += 1
+    moved = [x for x in info if abs(x["moved"]) > 0.005]
+    bad = [x for x in info if x["de_speech"]]
+    log(f"Übergänge: {len(info)} geprüft, {len(moved)} in eine Sprechpause verschoben"
+        + (f", {len(bad)} liegen weiter mitten in Sprache ({AN(job)}, weich überblendet)." if bad else "."))
+    for x in bad:
+        warns.append(f"Übergang bei {ff.fmt_time(x['at'])} liegt mitten in Sprache ({AN(job)}) "
+                     f"(keine Pause innerhalb ±{ext:.1f} s gefunden) – bitte anhören.")
+    res["transitions"] = info
+    T.update(1.0)
+    return segs
+
+
+# ---------------------------------------------------------------------------
+# Untertitel automatisch (Whisper + Übersetzung)
+# ---------------------------------------------------------------------------
+def _gather_en(win, a, b):
+    """Englischen Ton (16 kHz) für [a, b] aus den gelesenen Ausschnitten zusammensetzen."""
+    n = int((b - a) * SP.SR16)
+    out = np.zeros(n, np.float32)
+    cov = np.zeros(n, bool)
+    for wid, w in win.items():
+        if w["which"] != "en" or "audio" not in w:
+            continue
+        s0 = int(round((w["t0"] - a) * SP.SR16))
+        lo, hi = max(0, s0), min(n, s0 + len(w["audio"]))
+        if hi > lo:
+            out[lo:hi] = w["audio"][lo - s0:hi - s0]
+            cov[lo:hi] = True
+    return out, (cov.mean() if n else 0.0)
+
+
+def _wrap(text, width=42):
+    words = text.split()
+    if len(text) <= width:
+        return text
+    best = None
+    for k in range(1, len(words)):
+        l1, l2 = " ".join(words[:k]), " ".join(words[k:])
+        sc = max(len(l1), len(l2))
+        if best is None or sc < best[0]:
+            best = (sc, l1 + "\n" + l2)
+    return best[1] if best else text
+
+
+def _make_cues(words):
+    cues, cur = [], []
+    for w in words:
+        if cur:
+            text = "".join(x[2] for x in cur).strip()
+            gap = w[0] - cur[-1][1]
+            if len(text) + len(w[2]) > 84 or w[1] - cur[0][0] > 6.0 or gap > 0.7 or \
+                    (text[-1:] in ".?!" and len(text) > 25):
+                cues.append(cur)
+                cur = []
+        cur.append(w)
+    if cur:
+        cues.append(cur)
+    out = []
+    for i, c in enumerate(cues):
+        a, b = c[0][0], c[-1][1] + 0.3
+        nxt = cues[i + 1][0][0] if i + 1 < len(cues) else None
+        b = max(b, a + 1.0)
+        if nxt is not None:
+            b = min(b, nxt - 0.05)
+        out.append([a, max(b, a + 0.3), "".join(x[2] for x in c).strip()])
+    return out
+
+
+def _auto_subs(job, res, segs, log, T, warns):
+    """Liefert {sprachcode: [(start, ende, text)]} in Zeit der englischen Spur."""
+    T.begin("subs", "Spracherkennung wird vorbereitet")
+    if not SP.whisper_available():
+        warns.append("Untertitel konnten nicht erstellt werden: faster-whisper ist nicht installiert.")
+        return {}
+    T.update(0.0, "Whisper-Modell wird geladen (beim ersten Mal Download)")
+    model = SP.get_model(job.whisper_model, log, job.whisper_device,
+                         progress=lambda f, t: T.update(0.2 * f, t))
+    win = res.get("speech_win", {})
+    ins = [s for s in segs if s["src"] == "en"]
+    cues = []
+    for n, s in enumerate(ins):
+        T.update(0.2 + 0.55 * n / max(1, len(ins)), f"Eingefügte Stelle {n + 1} von {len(ins)} wird erkannt")
+        a0, a1 = max(0.0, s["a"] - 1.0), s["b"] + 1.0
+        audio, cov = _gather_en(win, a0, a1)
+        if cov < 0.9:
+            warns.append(f"Untertitel: Referenz-Ton bei {ff.fmt_time(s['a'])} nicht vollständig verfügbar.")
+        words = SP.transcribe_words(model, audio, job.ref_lang,
+                                    progress=lambda f, n=n: T.update(0.2 + 0.55 * (n + f) / max(1, len(ins))))
+        words = [(a0 + ws, a0 + we, w) for ws, we, w, p in words if s["a"] - 0.05 <= a0 + (ws + we) / 2 <= s["b"]]
+        cues += _make_cues(words)
+    log(f"Spracherkennung: {len(cues)} Untertitel-Zeilen für die eingefügten Stellen ({RN(job)}).")
+    for c in cues:
+        ff.dbg(f"[Untertitel] {ff.fmt_time(c[0])} → {ff.fmt_time(c[1])}: {c[2]}")
+    result = {}
+    langs = list(job.subs_langs) or [job.adj_lang]
+    for n, lang in enumerate(langs):
+        T.update(0.75 + 0.25 * n / len(langs), f"Übersetzung nach {TR.lang_name(lang)}")
+        try:
+            texts, service = TR.translate([c[2] for c in cues], lang, job.deepl_key, log, source=job.ref_lang,
+                                          progress=lambda t, n=n: T.update(0.75 + 0.25 * n / len(langs), t))
+            result[lang] = [(c[0], c[1], _wrap(t)) for c, t in zip(cues, texts)]
+            for c, t in zip(cues, texts):
+                ff.dbg(f"[Übersetzung {lang}] {c[2]}  ⇒  {t}")
+            log(f"Untertitel {TR.lang_name(lang)}: {len(texts)} Zeilen ({service}).")
+        except ff.Cancelled:
+            raise
+        except Exception as e:
+            warns.append(f"Übersetzung nach {TR.lang_name(lang)} fehlgeschlagen: {e}")
+    T.update(1.0)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Zusammenbau
+# ---------------------------------------------------------------------------
+def _downmix_matrix(C):
+    if C == 1:
+        return np.array([[1.0, 1.0]])
+    if C == 2:
+        return np.eye(2)
+    m = np.zeros((C, 2))
+    m[0, 0] = m[1, 1] = 1
+    m[2, :] = 0.707
+    for i in range(4, C):
+        m[i, (i - 4) % 2] = 0.707
+    return m / 1.8
+
+
+def _softclip(x):
+    a = np.abs(x)
+    over = a > 0.97
+    if over.any():
+        x[over] = np.sign(x[over]) * (0.97 + 0.03 * np.tanh((a[over] - 0.97) / 0.03))
+    return x
+
+
+def calibrate_delay(fmt, C, SR, bitrate, tmp, via_mkv):
+    """Misst die Verzögerung, die Encoder (+Container) beim Abspielen erzeugen (z. B. AC3: 256 Samples),
+    damit sie ausgeglichen werden kann."""
+    spec = O.FORMATS[fmt]
+    n = SR * 2
+    rng = np.random.default_rng(0)
+    sig = np.zeros((n, C), np.float32)
+    a, b = int(0.5 * SR), int(1.5 * SR)
+    env = np.hanning(b - a).astype(np.float32)[:, None]
+    sig[a:b] = rng.standard_normal((b - a, C)).astype(np.float32) * 0.2 * env
+    path = os.path.join(tmp, "calib." + spec["ext"])
+    p = subprocess.run(O.writer_cmd(fmt, C, SR, bitrate, path), input=sig.tobytes(), capture_output=True,
+                       **ff._POPEN_KW)
+    if p.returncode != 0:
+        raise RuntimeError("Encoder-Test fehlgeschlagen:\n" + p.stderr.decode("utf-8", "replace")[-1500:])
+    dec = path
+    if via_mkv:
+        dec = os.path.join(tmp, "calib.mka")
+        ff.run([ff.FFMPEG, "-v", "error", "-y", "-i", path, "-c", "copy", dec])
+    y = ff.read_all_mono(dec, 0, SR)
+    x = sig[a + SR // 10:b - SR // 10].mean(1)
+    m = SR // 5
+    g = y[a + SR // 10 - m:b - SR // 10 + m]
+    if len(g) < len(x) + 1:
+        return 0
+    lag, q = A.gcc_lag(x, g)
+    ff.dbg(f"[Encoder] Testsignal: Verzögerung {lag - m:.2f} Samples, Güte {q:.1f}")
+    if q < 6:
+        return 0
+    return int(round(lag)) - m
+
+
+class _Sink:
+    def __init__(self, w, total, delay):
+        self.w, self.total, self.skip, self.written = w, total, max(0, delay), 0
+
+    def _put(self, arr):
+        self.w.stdin.write(np.ascontiguousarray(arr, np.float32).tobytes())
+
+    def write(self, arr):
+        if self.skip:
+            k = min(self.skip, len(arr))
+            arr = arr[k:]
+            self.skip -= k
+        arr = arr[:max(0, self.total - self.written)]
+        if len(arr):
+            self._put(arr)
+            self.written += len(arr)
+
+    def finish(self, C):
+        if self.written < self.total:
+            self._put(np.zeros((self.total - self.written, C), np.float32))
+            self.written = self.total
+
+
+def _assemble(job, ea, da, res, segs, SR, layout, C, wcmd, prev_dir, P, delay=0):
+    hs = [0] + [int(s.get("xf", job.xfade_ms / 1000) * SR / 2) for s in segs[1:]]
+    de_flt = de_pre(job, res["ratio"], da)
+    BLK = SR * 5
+    en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_pre(job)), C, BLK + SR * 2, "Referenz")
+    de = ff.SeekStream(ff.decode_cmd(job.de_path, da["rel"], SR, layout=layout, pre_filters=de_flt),
+                       C, BLK + SR * 2, "Anzupassen")
+    w = subprocess.Popen(wcmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)
+    werr = []
+    threading.Thread(target=lambda: werr.extend(l.decode("utf-8", "replace") for l in w.stderr),
+                     daemon=True).start()
+    total = segs[-1]["n1"]
+    dm = _downmix_matrix(C)
+    previews = []
+    if job.previews:
+        for i in range(1, len(segs)):
+            b = segs[i]["n0"]
+            previews.append(dict(at=b, lo=max(0, b - 5 * SR), hi=min(total, b + 5 * SR),
+                                 data=np.zeros((min(total, b + 5 * SR) - max(0, b - 5 * SR), 2),
+                                               np.float32), seg=i))
+    pending = None
+    out_pos = 0
+    sink = _Sink(w, total, 0)
+    if delay < 0:
+        sink.w.stdin.write(np.zeros((-delay, C), np.float32).tobytes())
+        sink.written = -delay
+    else:
+        sink.skip = delay
+    try:
+        for i, s in enumerate(segs):
+            pre = hs[i]
+            post = hs[i + 1] if i < len(segs) - 1 else 0
+            n_total = s["n1"] - s["n0"] + pre + post
+            ov_in, ov_out = 2 * pre, 2 * post
+            if ov_in:
+                kk = (np.arange(ov_in) + 0.5) / ov_in
+                fin = np.sin(np.pi / 2 * kk).astype(np.float32)[:, None]
+                fout = np.cos(np.pi / 2 * kk).astype(np.float32)[:, None]
+            stream = {"de": de, "en": en}.get(s["src"])
+            g = np.float32(10 ** (s["gain"] / 20))
+            ff.dbg(f"[Zusammenbau] Stück {i + 1}/{len(segs)}: {s['src'].upper()} {ff.fmt_time(s['a'])}–"
+                   f"{ff.fmt_time(s['b'])}, Quelle ab Sample {s['src0'] - pre}, {n_total} Samples, "
+                   f"Überblendung ein {ov_in} / aus {ov_out} Samples, Faktor {float(g):.4f}")
+            src0 = s["src0"] - pre
+            new_pending = []
+            j = 0
+            while j < n_total:
+                m = min(BLK, n_total - j)
+                blk = stream.read(src0 + j, m) if stream is not None else np.zeros((m, C), np.float32)
+                if g != 1:
+                    blk *= g
+                    _softclip(blk)
+                if j < ov_in:
+                    e = min(ov_in, j + m)
+                    blk[: e - j] = blk[: e - j] * fin[j:e] + pending[j:e] * fout[j:e]
+                emit_end = min(m, n_total - ov_out - j)
+                if emit_end < m:
+                    new_pending.append(blk[max(0, emit_end):])
+                if emit_end > 0:
+                    part = blk[:emit_end]
+                    sink.write(part)
+                    o0, o1 = out_pos, out_pos + emit_end
+                    for pv in previews:
+                        lo, hi = max(o0, pv["lo"]), min(o1, pv["hi"])
+                        if hi > lo:
+                            pv["data"][lo - pv["lo"]:hi - pv["lo"]] = part[lo - o0:hi - o0] @ dm
+                    out_pos = o1
+                j += m
+                P(out_pos / total)
+            pending = np.concatenate(new_pending) if new_pending else None
+        sink.finish(C)
+        w.stdin.close()
+        w.wait()
+        if w.returncode != 0:
+            raise RuntimeError("Fehler beim Kodieren:\n" + "".join(werr)[-2000:])
+    except BrokenPipeError:
+        w.wait()
+        raise RuntimeError("Encoder abgebrochen:\n" + "".join(werr)[-2000:])
+    finally:
+        en.close()
+        de.close()
+        if w.poll() is None:
+            w.kill()
+    files = []
+    if job.previews and prev_dir:
+        os.makedirs(prev_dir, exist_ok=True)
+        for n, pv in enumerate(previews, 1):
+            fn = os.path.join(prev_dir, f"Uebergang_{n:02d}.wav")
+            d = np.clip(pv["data"], -1, 1)
+            with wave.open(fn, "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(SR)
+                wf.writeframes((d * 32767).astype("<i2").tobytes())
+            files.append((pv["seg"], fn))
+    return out_pos, files
+
+
+# ---------------------------------------------------------------------------
+# Hauptfunktion
+# ---------------------------------------------------------------------------
+def run_job(job: Job, log, progress, debug=None, ask=None, review=None):
+    ff.check_tools()
+    t_start = time.time()
+    dbg_lines = []
+
+    def _dbg(msg):
+        line = f"{time.strftime('%H:%M:%S')} {msg}"
+        dbg_lines.append(line)
+        if debug:
+            debug(line)
+    ff.set_debug(_dbg)
+    try:
+        return _run_job(job, log, progress, dbg_lines, t_start, ask, review)
+    except Exception:
+        import traceback
+        _dbg("[Fehler] " + traceback.format_exc())
+        raise
+    finally:
+        ff.set_debug(None)
+        if job.debug and dbg_lines:
+            try:
+                stem = safe_name(job.out_name) or default_name(job.en_path, job.adj_lang)
+                os.makedirs(job.out_dir, exist_ok=True)
+                with open(os.path.join(job.out_dir, f"{stem}_Debug.log"), "w", encoding="utf-8") as f:
+                    f.write(ff.anon("\n".join(dbg_lines)))
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Ton für Kontrolle / Untertitel nachladen
+# ---------------------------------------------------------------------------
+def _collect(job, ea, da, res, en_req, de_req, store, SR, layout, C, P_en, P_de):
+    def handler(key, data):
+        store.setdefault(key[1], {})[key[2]] = SP.resample_to_16k(data.mean(1), SR)
+    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler, P_en)
+    _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req, handler, P_de)
+
+
+def _fetch_boundary_audio(job, ea, da, res, segs, SR, layout, C, T):
+    """Ton (16 kHz, mono) um jede Grenze – für das Anhören im Prüf-Fenster."""
+    W = 4.0 + max(1.0, float(job.speech_ext_s))
+    en_req, de_req, meta, store = [], [], {}, {}
+    for i in range(1, len(segs)):
+        t = segs[i]["a"]
+        t0, t1 = max(0.0, t - W), min(res["E_dur"], t + W)
+        meta[(i, "en")] = t0
+        _add_long(en_req, int(round(t0 * SR)), int((t1 - t0) * SR), ("bw", (i, "en")), SR)
+        for side, sg in (("A", segs[i - 1]), ("B", segs[i])):
+            if sg["src"] == "de":
+                key = (i, "de" + side)
+                meta[key] = t0
+                _add_long(de_req, int(round((t0 + sg["d"]) * SR)), int((t1 - t0) * SR), ("bw", key), SR)
+    _collect(job, ea, da, res, en_req, de_req, store, SR, layout, C,
+             T.part(0, 0.5, "Referenz: Ton an den Übergängen"), T.part(0.5, 1, "Anzupassen: Ton an den Übergängen"))
+    res["bw"] = {k: dict(t0=meta[k], audio=np.concatenate([v[j] for j in sorted(v)])) for k, v in store.items()}
+    res["bw_W"] = W
+
+
+def _fetch_insert_audio(job, ea, res, segs, SR, layout, C, T):
+    """Referenz-Ton der eingefügten Stellen (für Untertitel, wenn keine Analyse-Daten vorliegen)."""
+    en_req, store = [], {}
+    for n, s_ in enumerate(x for x in segs if x["src"] == "en"):
+        t0, t1 = max(0.0, s_["a"] - 1.5), min(res["E_dur"], s_["b"] + 1.5)
+        _add_long(en_req, int(round(t0 * SR)), int((t1 - t0) * SR), ("sp", ("sa", n)), SR)
+        res.setdefault("speech_win", {})[("sa", n)] = dict(which="en", t0=t0, t1=t1)
+
+    def handler(key, data):
+        store.setdefault(key[1], {})[key[2]] = SP.resample_to_16k(data.mean(1), SR)
+    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler,
+                  T.part(0, 0.2, "Referenz-Ton der eingefügten Stellen"))
+    for k, v in store.items():
+        res["speech_win"][k]["audio"] = np.concatenate([v[j] for j in sorted(v)])
+
+
+def render_preview(res, segs, i, path, span=3.0):
+    """Hörprobe (16 kHz) des Übergangs i mit der aktuellen Schnittliste als WAV schreiben."""
+    bw = res.get("bw", {})
+    t = segs[i]["a"]
+    a0 = t - span
+    n = int(2 * span * SP.SR16)
+    out = np.zeros(n, np.float32)
+
+    def src(sg, side):
+        if sg["src"] == "sil":
+            return None
+        key = (i, "en") if sg["src"] == "en" else (i, "de" + side)
+        return bw.get(key)
+
+    def take(w, lo, hi):
+        buf = np.zeros(hi - lo, np.float32)
+        if w is None:
+            return buf
+        off = int(round((a0 - w["t0"]) * SP.SR16))
+        s0, s1 = lo + off, hi + off
+        a, b = max(0, s0), min(len(w["audio"]), s1)
+        if b > a:
+            buf[a - s0:b - s0] = w["audio"][a:b]
+        return buf
+    L, R = segs[i - 1], segs[i]
+    xf = max(0.005, R.get("xf", 0.02))
+    h = int(xf / 2 * SP.SR16)
+    c = int(span * SP.SR16)
+    left = take(src(L, "A"), 0, min(n, c + h)) * (10 ** (L.get("gain", 0) / 20))
+    right = take(src(R, "B"), max(0, c - h), n) * (10 ** (R.get("gain", 0) / 20))
+    out[:c - h] = left[:c - h]
+    out[c + h:] = right[2 * h:]
+    if h:
+        k = (np.arange(2 * h) + 0.5) / (2 * h)
+        out[c - h:c + h] = left[c - h:c + h] * np.cos(np.pi / 2 * k) + right[:2 * h] * np.sin(np.pi / 2 * k)
+    peak = float(np.abs(out).max()) or 1.0
+    out = out / max(peak, 0.3) * 0.9
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SP.SR16)
+        wf.writeframes((np.clip(out, -1, 1) * 32767).astype("<i2").tobytes())
+    return path
+
+
+def set_error_action(segs, err, action, res):
+    """Behandlung eines einzelnen Empfangsfehlers im Prüf-Fenster ändern: keep | bridge."""
+    for i, sg in enumerate(segs):
+        if sg.get("err") is err or (sg.get("err") and sg["err"].get("at") == err.get("at")
+                                    and sg["err"].get("type") == err.get("type")):
+            if err["type"] == "loss":           # Lücke: Stille oder Referenz-Ton
+                sg["src"] = "sil" if action == "keep" else "en"
+                sg["glitch"] = sg["src"] == "en"
+                err["action"] = "übernommen (Stille in richtiger Länge)" if action == "keep" else "Referenz eingesetzt"
+                return segs
+            if action == "keep" and sg.get("glitch") and 0 < i < len(segs) - 1:
+                L, R = segs[i - 1], segs[i + 1]   # Flicken entfernen, Nachbarn wieder verbinden
+                L["b"] = R["b"]
+                segs[i:i + 2] = []
+                err["action"] = "übernommen"
+                return segs
+            return segs
+    if action == "bridge" and err["type"] in ("dropout", "click"):
+        a, b = err["at"] - 0.02, err["end"] + 0.02
+        for i, sg in enumerate(segs):
+            if sg["src"] == "de" and sg["a"] + 0.05 < a and b < sg["b"] - 0.05:
+                left, right = dict(sg, b=a), dict(sg, a=b)
+                patch = dict(src="en", a=a, b=b, key=sg.get("bid"), glitch=True, keep_short=True, err=err,
+                             xf=0.01, gain=next((x["gain"] for x in segs if x["src"] == "en" and
+                                                 not x.get("glitch")), 0.0))
+                right["xf"] = 0.01
+                segs[i:i + 1] = [left, patch, right]
+                err["action"] = "Referenz eingesetzt"
+                break
+    return segs
+
+
+# ---------------------------------------------------------------------------
+# Projekt (gespeicherte Analyse)
+# ---------------------------------------------------------------------------
+PROJECT_VERSION = 1
+SEG_KEYS = ("src", "a", "b", "d", "key", "gain", "xf", "glitch", "bridge", "reorder", "keep_short", "err",
+            "run", "pid", "bid", "moved_in", "moved_out")
+
+
+def _fileinfo(path):
+    try:
+        st = os.stat(path)
+        return dict(path=path, size=st.st_size, mtime=int(st.st_mtime))
+    except OSError:
+        return dict(path=path)
+
+
+def save_project(path, job, res, segs, warns):
+    import json
+    jd = asdict(job)
+    jd["deepl_key"] = ""
+    jd["project_file"] = ""
+    plan = [{k: p.get(k) for k in ("start", "end", "d", "d_fine", "ncc", "n_anchor", "d_spread_ms", "cut_in",
+                                    "cut_out", "reorder", "kind_in")} for p in res["plan"]]
+    data = dict(version=PROJECT_VERSION, program="DubSync by MoMoH", created=time.strftime("%Y-%m-%d %H:%M:%S"),
+                job=jd, sources=dict(en=_fileinfo(job.en_path), de=_fileinfo(job.de_path)),
+                ratio=[res["ratio"].numerator, res["ratio"].denominator], tempo_name=res.get("tempo_name"),
+                E_dur=res["E_dur"], G_dur=res["G_dur"], match_frac=res.get("match_frac"),
+                plan=plan, errors=res.get("errors", []), transitions=res.get("transitions", []),
+                segs=[{k: s_[k] for k in SEG_KEYS if k in s_} for s_ in segs], warns=warns)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1, default=float)
+
+
+def load_project(path, job, log, warns):
+    import json
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if data.get("version") != PROJECT_VERSION:
+        raise RuntimeError("Projektdatei stammt aus einer anderen Programmversion.")
+    for k, cur in (("en", job.en_path), ("de", job.de_path)):
+        old = data["sources"].get(k, {})
+        now = _fileinfo(cur)
+        if old.get("size") and now.get("size") and old["size"] != now["size"]:
+            raise RuntimeError(f"Die Datei {os.path.basename(cur)} hat sich seit der Analyse geändert – "
+                               "bitte neu analysieren.")
+    res = dict(plan=data["plan"], ratio=Fraction(*data["ratio"]), tempo_name=data.get("tempo_name", ""),
+               E_dur=data["E_dur"], G_dur=data["G_dur"], match_frac=data.get("match_frac", 1.0),
+               errors=data.get("errors", []), transitions=data.get("transitions", []), speech_win={}, chunks=[])
+    warns += [w for w in data.get("warns", []) if w not in warns]
+    log(f"Projekt geladen ({data.get('created', '?')}): Analyse wird übernommen.")
+    return res, data["segs"]
+
+
+def _to_samples(segs, SR):
+    for s_ in segs:
+        s_["n0"] = int(round(s_["a"] * SR))
+        s_["n1"] = int(round(s_["b"] * SR))
+        if s_["src"] == "de":
+            s_["src0"] = int(round((s_["a"] + s_["d"]) * SR))
+        else:
+            s_["src0"] = s_["n0"]
+    return segs
+
+
+# ---------------------------------------------------------------------------
+# Untertitel der anzupassenden Fassung auf die Referenz übertragen
+# ---------------------------------------------------------------------------
+def map_adj_cues(cues, segs, ratio, de_off):
+    """cues in Zeit der anzupassenden DATEI -> Zeit der Referenz-Spur (nur deutsche Stücke)."""
+    r = float(ratio)
+    out = []
+    for a, b, txt in cues:
+        ga, gb = (a - de_off) * r, (b - de_off) * r
+        pieces = []
+        for s_ in segs:
+            if s_["src"] != "de":
+                continue
+            lo, hi = s_["a"] + s_["d"], s_["b"] + s_["d"]
+            x0, x1 = max(ga, lo), min(gb, hi)
+            if x1 - x0 > 0.05:
+                pieces.append((x0 - s_["d"], x1 - s_["d"]))
+        if not pieces:
+            continue
+        pieces.sort()
+        merged = [list(pieces[0])]
+        for p0, p1 in pieces[1:]:
+            if p0 - merged[-1][1] < 0.3:
+                merged[-1][1] = max(merged[-1][1], p1)
+            else:
+                merged.append([p0, p1])
+        for p0, p1 in merged:
+            if p1 - p0 >= 0.3:
+                out.append((p0, p1, txt))
+    out.sort()
+    return out
+
+
+def _disk_check(job, en_info, dur, fmt, C, SR, bitrate, log, ask, n_tracks):
+    spec = O.FORMATS[fmt]
+    if spec["codec"] == "flac":
+        audio = SR * C * 3 * dur * 0.65
+    elif spec["codec"].startswith("pcm"):
+        audio = SR * C * 3 * dur
+    else:
+        br = int(str(bitrate or "640k").rstrip("k")) * 1000
+        audio = br / 8 * dur
+    audio *= n_tracks
+    need = audio * 2 + 300e6
+    if job.mux_mkv:
+        vp = job.video_path or job.en_path
+        try:
+            need += os.path.getsize(vp)
+        except OSError:
+            pass
+    os.makedirs(job.out_dir, exist_ok=True)
+    free = shutil.disk_usage(job.out_dir).free
+    ff.dbg(f"[Speicher] benötigt ca. {need / 1e9:.2f} GB, frei {free / 1e9:.2f} GB im Zielordner")
+    if free < need:
+        msg = (f"Im Zielordner sind nur {free / 1e9:.1f} GB frei, benötigt werden voraussichtlich etwa "
+               f"{need / 1e9:.1f} GB.")
+        if ask is None or not ask(msg + "\n\nTrotzdem starten?"):
+            raise RuntimeError(msg + " Bitte Platz schaffen oder einen anderen Zielordner wählen.")
+
+
+def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
+    from_project = bool(job.project_file)
+    want_speech = bool(job.speech_cuts) and not from_project
+    want_subs = job.subs_mode == "auto"
+    want_review = bool(job.review and review)
+    if from_project:
+        keys = ["probe"] + (["subs"] if want_subs else []) + (["review"] if want_review else []) + \
+            ["build"] + (["mux"] if job.mux_mkv else [])
+    else:
+        keys = ["probe", "en", "de", "offs", "fine"] + (["errs"] if job.detect_errors else []) + \
+            (["speech"] if want_speech else []) + (["subs"] if want_subs else []) + \
+            (["review"] if want_review else []) + ["build"] + (["mux"] if job.mux_mkv else [])
+    T = Tracker(progress, keys, {"en": f"Referenz-Spur ({RN(job)}) einlesen",
+                                 "de": f"Anzupassende Spur ({AN(job)}) einlesen, Tempo prüfen"})
+    T.begin("probe", "Dateien werden untersucht")
+    ff.dbg(f"[Auftrag] {asdict(job) | {'deepl_key': '***' if job.deepl_key else ''}}")
+    ff.dbg(f"[System] ffmpeg: {ff.FFMPEG}, soxr: {ff.has_soxr()}, CPU-Threads: {os.cpu_count()}")
+    warns = []
+    en_info = ff.probe(job.en_path)
+    de_info = ff.probe(job.de_path)
+    if job.en_track >= len(en_info["audio"]) or job.de_track >= len(de_info["audio"]):
+        raise RuntimeError("Gewählte Tonspur existiert nicht.")
+    ea = en_info["audio"][job.en_track]
+    da = de_info["audio"][job.de_track]
+    extra = [de_info["audio"][x] for x in job.extra_tracks
+             if 0 <= x < len(de_info["audio"]) and x != job.de_track]
+    if job.ts_gapfill:
+        job._en_ts = "mpegts" in en_info.get("format_name", "")
+        job._de_ts = "mpegts" in de_info.get("format_name", "")
+        if job._en_ts or job._de_ts:
+            log("TV-Aufnahme (MPEG-TS) erkannt: Lücken im Datenstrom werden anhand der Zeitstempel "
+                "in der richtigen Länge aufgefüllt.")
+    log(f"Referenz ({RN(job)}): {ff.describe_audio(ea)}")
+    log(f"Anzupassen ({AN(job)}): {ff.describe_audio(da)}")
+    for x in extra:
+        log(f"Zusätzlich anzupassen: {ff.describe_audio(x)}")
+
+    fmt = O.resolve_format(job.fmt, da)
+    spec = O.FORMATS[fmt]
+    C = O.resolve_channels(job.channels, da)
+    if C > spec["maxch"]:
+        warns.append(f"{fmt} kann höchstens {spec['maxch']} Kanäle – es wird auf "
+                     f"{O.LAYOUTS[spec['maxch']]} heruntergemischt.")
+        C = spec["maxch"]
+    layout = O.LAYOUTS[C]
+    SR = job.sample_rate or (48000 if da["sample_rate"] >= 48000 or ea["sample_rate"] >= 48000 else 44100)
+    if spec.get("srs") and SR not in spec["srs"]:
+        SR = 48000 if 48000 in spec["srs"] else spec["srs"][-1]
+    same = job.fmt == O.SAME_AS_GERMAN and da["codec"] in ("ac3", "eac3", "dts", "aac", "opus", "mp3")
+    bitrate = job.bitrate or O.default_bitrate(fmt, C, da, same)
+    log(f"Ziel: {fmt}, {layout}, {SR} Hz" + (f", {bitrate}" if bitrate else ""))
+    if da["codec"] == "truehd" or "MA" in (da.get("profile") or "") or "X" in (da.get("profile") or ""):
+        warns.append("Die anzupassende Quelle ist ein HD-/Objekt-Format (TrueHD/Atmos/DTS-HD/DTS:X). "
+                     "Es wird als PCM verarbeitet; Atmos-/DTS:X-Objektdaten können nicht erhalten werden.")
+    _disk_check(job, en_info, ea["duration"] or en_info["duration"], fmt, C, SR, bitrate, log, ask, 1 + len(extra))
+    stem = safe_name(job.out_name) or default_name(job.en_path, job.adj_lang)
+    os.makedirs(job.out_dir, exist_ok=True)
+
+    # --- Analyse ---------------------------------------------------------
+    if from_project:
+        res, segs = load_project(job.project_file, job, log, warns)
+        _to_samples(segs, SR)
+    else:
+        res = _analyze(job, ea, da, log, T)
+        slope = _fine(job, ea, da, res, SR, layout, C, log, T, want_speech, want_subs)
+        if abs(slope) > 4e-6 and job.tempo_auto:
+            s_ = 1 + slope
+            newr = Fraction(float(res["ratio"]) / s_).limit_denominator(20000)
+            log(f"Leichte Tempoabweichung erkannt ({slope * 1e6:+.1f} ppm) – Analyse wird mit Faktor "
+                f"{float(newr):.7f} wiederholt.")
+            res = _analyze(job, ea, da, log, T, forced_ratio=newr)
+            res["tempo_name"] = f"individuell ({float(newr):.6f})"
+            slope = _fine(job, ea, da, res, SR, layout, C, log, T, want_speech, want_subs)
+        if abs(slope) > 4e-6:
+            warns.append(f"Restliche Tempoabweichung von {slope * 1e6:+.1f} ppm (≈ "
+                         f"{abs(slope) * res['E_dur'] * 1000:.0f} ms über den Film).")
+        for p in res["plan"]:
+            if p["n_anchor"] == 0:
+                warns.append(f"Bereich ab {ff.fmt_time(p['start'])}: Feinabgleich nicht möglich, "
+                             "Genauigkeit nur ±10 ms.")
+        if job.detect_errors:
+            _detect_errors(job, ea, da, res, SR, layout, C, log, T, warns)
+        res.pop("FE16", None)
+        res.pop("FG16", None)
+        segs = _segments_sec(res, job.err_mode)
+        if want_speech:
+            segs = _speech_transitions(job, res, segs, log, T, warns)
+        segs = _finalize(segs, res, SR, job.xfade_ms, job.extra_gain_db, job.loudness)
+
+    def ins_list():
+        return [s_ for s_ in segs if s_["src"] == "en" and not s_.get("glitch")]
+
+    # --- Plausibilität ------------------------------------------------------
+    share = sum(s_["b"] - s_["a"] for s_ in ins_list()) / max(1.0, res["E_dur"])
+    mf = res.get("match_frac", 1.0)
+    ff.dbg(f"[Prüfung] Anteil Referenz-Ton {share * 100:.1f} %, zugeordnete Abschnitte {mf * 100:.0f} %")
+    if share > 0.2 or mf < 0.5:
+        msg = (f"Auffällig: {share * 100:.0f} % der neuen Spur wären Ton der Referenz ({RN(job)}), "
+               f"nur {mf * 100:.0f} % der Abschnitte wurden in der anzupassenden Spur gefunden.\n"
+               "Vielleicht ist die falsche Datei, Folge oder Tonspur gewählt.")
+        warns.append(msg.replace("\n", " "))
+        if ask is not None and not ask(msg + "\n\nTrotzdem fortfahren?"):
+            raise ff.Cancelled()
+
+    # --- Ausgabe vorbereiten --------------------------------------------
+    tmp = os.path.join(job.out_dir, f"_{stem}_tmp")
+    os.makedirs(tmp, exist_ok=True)
+    video_info = None
+    if job.mux_mkv:
+        vp = job.video_path or job.en_path
+        video_info = en_info if vp == job.en_path else ff.probe(vp)
+        if not video_info["video"]:
+            warns.append("Die Videoquelle enthält kein Video – es wird nur die Tonspur ausgegeben.")
+            video_info = None
+    if video_info is not None and video_info["path"] == job.en_path:
+        eng_off = ea["start_time"] - video_info["start_time"]
+    else:
+        eng_off = 0.0
+
+    # --- Prüfen vor dem Schreiben ------------------------------------------
+    if want_review:
+        T.begin("review", "Übergänge werden für die Kontrolle vorbereitet")
+        _fetch_boundary_audio(job, ea, da, res, segs, SR, layout, C, T)
+        T.update(1.0, "Warte auf Bestätigung im Prüf-Fenster")
+        edited = review(dict(job=job, res=res, segs=segs, rn=RN(job), an=AN(job), SR=SR))
+        if edited is None:
+            raise ff.Cancelled()
+        segs = _to_samples(edited, SR)
+        ff.dbg("[Prüfung] Schnittliste nach Kontrolle übernommen: " +
+               ", ".join(f"{s_['src']} {s_['a']:.3f}-{s_['b']:.3f}" for s_ in segs))
+    inserts = ins_list()
+    log(f"{len(inserts)} Stelle(n) mit Ton der Referenz ({RN(job)}), insgesamt "
+        f"{sum((s_['n1'] - s_['n0']) for s_ in inserts) / SR:.1f} s.")
+    for s_ in inserts:
+        log(f"  {RN(job)} {ff.fmt_time(s_['a'])} – {ff.fmt_time(s_['b'])} "
+            f"({(s_['n1'] - s_['n0']) / SR:.3f} s, Pegel {s_['gain']:+.1f} dB)")
+    if job.save_project and not from_project:
+        try:
+            pj = os.path.join(job.out_dir, f"{stem}.dubsync.json")
+            save_project(pj, job, res, segs, warns)
+            log(f"Analyse gespeichert: {os.path.basename(pj)} (über „Projekt laden“ wiederverwendbar)")
+        except Exception as e:
+            ff.dbg(f"[Projekt] Speichern fehlgeschlagen: {e}")
+
+    # --- Untertitel -----------------------------------------------------------
+    sub_sets = []   # [(cues in Zeit der Referenz-Spur, sprache3, titel, forced)]
+    if job.subs_mode != "none" and inserts:
+        try:
+            if job.subs_mode == "auto":
+                if not res.get("speech_win"):
+                    _fetch_insert_audio(job, ea, res, segs, SR, layout, C, T)
+                for lang, cues in _auto_subs(job, res, segs, log, T, warns).items():
+                    if cues:
+                        sub_sets.append((cues, TR.BY_CODE[lang][2],
+                                         f"Forced – {TR.lang_name(lang)} (automatisch)", True))
+            else:
+                if job.subs_mode == "track":
+                    src = video_info or (ff.probe(job.video_path) if job.video_path else en_info)
+                    sinfo = src["subs"][job.subs_track]
+                    sub_lang = sinfo["lang"] if sinfo["lang"] != "und" else TR.iso3(job.adj_lang)
+                    cues = O.extract_sub_track(src["path"], job.subs_track, tmp)
+                else:
+                    sub_lang = TR.iso3(job.adj_lang)
+                    cues = O.parse_srt(O.read_text_file(job.subs_file))
+                fc = O.forced_cues(cues, [(s_["a"], s_["b"]) for s_ in inserts], eng_off)
+                if fc:
+                    sub_sets.append((fc, sub_lang, f"Forced (Stellen in {RN(job)})", True))
+                else:
+                    warns.append("Für die eingefügten Stellen wurden keine passenden Untertitel gefunden.")
+        except ff.Cancelled:
+            raise
+        except Exception as e:
+            warns.append(f"Untertitel konnten nicht erstellt werden: {e}")
+    if job.adj_subs_mode != "none":
+        try:
+            if job.adj_subs_mode == "track":
+                sinfo = de_info["subs"][job.adj_subs_track]
+                cues = O.extract_sub_track(job.de_path, job.adj_subs_track, tmp)
+                lang3 = sinfo["lang"] if sinfo["lang"] != "und" else TR.iso3(job.adj_lang)
+            else:
+                cues = O.parse_srt(O.read_text_file(job.adj_subs_file))
+                lang3 = TR.iso3(job.adj_lang)
+            de_off = da["start_time"] - de_info["start_time"]
+            mc = map_adj_cues(cues, segs, res["ratio"], de_off)
+            if mc:
+                sub_sets.append((mc, lang3, f"{AN(job)} (angepasst)", False))
+                log(f"Untertitel der anzupassenden Fassung übertragen: {len(mc)} von {len(cues)} Zeilen.")
+            else:
+                warns.append("Die Untertitel der anzupassenden Fassung passten an keiner Stelle.")
+        except Exception as e:
+            warns.append(f"Untertitel der anzupassenden Fassung konnten nicht übertragen werden: {e}")
+    sub_files = []
+    for n, (cues, lang3, title, forced) in enumerate(sub_sets):
+        if video_info:
+            pth = os.path.join(tmp, f"subs_{n}.srt")
+            O.write_srt(cues, pth)
+        else:
+            pth = os.path.join(job.out_dir, f"{stem}.{'forced.' if forced else ''}{lang3}.srt")
+            O.write_srt([(a + eng_off, b + eng_off, t) for a, b, t in cues], pth)
+        sub_files.append((pth, lang3, title, forced))
+        log(f"Untertitel „{title}“: {len(cues)} Zeilen.")
+    n_forced = sum(len(c) for c, _, _, f in sub_sets if f)
+
+    prev_dir = os.path.join(job.out_dir, f"{stem}_Hoerproben") if job.previews else None
+    if prev_dir and os.path.isdir(prev_dir):
+        shutil.rmtree(prev_dir, ignore_errors=True)
+
+    # --- Zusammenbau ------------------------------------------------------
+    T.begin("build", "Encoder wird geprüft")
+    delay = calibrate_delay(fmt, C, SR, bitrate, tmp, video_info is not None)
+    if delay:
+        log(f"Encoder-Verzögerung {delay} Samples ({delay / SR * 1000:.2f} ms) wird ausgeglichen.")
+    total_s = segs[-1]["n1"] / SR
+    tracks = [(da, track_title(job), TR.iso3(job.adj_lang))]
+    for n, x in enumerate(extra, 2):
+        tracks.append((x, (x.get("title") or f"{AN(job)} #{n}") + " (angepasst)",
+                       x["lang"] if x["lang"] != "und" else TR.iso3(job.adj_lang)))
+    audio_files = []
+    prev_files = []
+    n_out = 0
+    for ti, (dx, title, lang3) in enumerate(tracks):
+        Cx = C if ti == 0 or job.channels != "auto" else min(spec["maxch"], O.resolve_channels("auto", dx))
+        layx = O.LAYOUTS[Cx]
+        brx = bitrate if Cx == C else (job.bitrate or O.default_bitrate(fmt, Cx, dx, same))
+        dl = delay if Cx == C else calibrate_delay(fmt, Cx, SR, brx, tmp, video_info is not None)
+        out_x = os.path.join(tmp if video_info else job.out_dir,
+                             f"{stem}.{spec['ext']}" if ti == 0 else f"{stem}.spur{ti + 1}.{spec['ext']}")
+        wcmd = O.writer_cmd(fmt, Cx, SR, brx, out_x, lang=lang3, title=title)
+        a_, b_ = ti / len(tracks), (ti + 1) / len(tracks)
+
+        def prog_build(f, a_=a_, b_=b_, ti=ti):
+            T.update(a_ + (b_ - a_) * f, (f"Spur {ti + 1}/{len(tracks)}: " if len(tracks) > 1 else "") +
+                     f"{ff.fmt_time(f * total_s, ms=False)} von {ff.fmt_time(total_s, ms=False)} geschrieben")
+        nx, pf = _assemble(job, ea, dx, res, segs, SR, layx, Cx, wcmd, prev_dir if ti == 0 else None,
+                           prog_build, dl)
+        if ti == 0:
+            n_out, prev_files = nx, pf
+        audio_files.append((out_x, lang3, title))
+    log(f"Länge neue Spur: {ff.fmt_time(n_out / SR)} (Referenz: {ff.fmt_time(res['E_dur'])})")
+
+    # --- Kapitel + MKV -----------------------------------------------------
+    final = audio_files[0][0]
+    if video_info:
+        T.begin("mux", "Video, Ton und Untertitel werden zusammengefügt")
+        chap = None
+        if job.chapters and inserts:
+            chs = [(c["start"] - video_info["start_time"], c["title"] or f"Kapitel {i + 1}")
+                   for i, c in enumerate(video_info["chapters"])]
+            if not chs:
+                chs.append((0.0, "Anfang"))
+            for n, s_ in enumerate(inserts, 1):
+                chs.append((s_["a"] + eng_off, f"{RN(job)} eingefügt #{n} ({(s_['b'] - s_['a']):.1f} s)"))
+                if s_["b"] < res["E_dur"] - 1:
+                    chs.append((s_["b"] + eng_off, f"{AN(job)} weiter (nach #{n})"))
+            chap = os.path.join(tmp, "chapters.txt")
+            O.write_chapters(chap, chs, video_info["duration"])
+        final = os.path.join(job.out_dir, f"{stem}.mkv")
+        O.mux_mkv(video_info, audio_files, eng_off, final, job.keep_orig, job.default_audio, sub_files,
+                  chap, progress=lambda f: T.update(f))
+        T.update(1.0)
+        log(f"Fertig: {final}")
+    else:
+        log("Fertig: " + ", ".join(os.path.basename(a[0]) for a in audio_files))
+
+    # --- Bericht -------------------------------------------------------------
+    rep = os.path.join(job.out_dir, f"{stem}_Bericht.html")
+    jd = asdict(job)
+    jd["deepl_key"] = "***" if job.deepl_key else ""
+    report.write(rep, dict(job=jd, rn=RN(job), an=AN(job), ea=ff.describe_audio(ea), da=ff.describe_audio(da),
+                           fmt=fmt, layout=layout, sr=SR, bitrate=bitrate, res=res, segs=segs, warns=warns,
+                           previews=prev_files, out=final, n_out=n_out, n_forced=n_forced,
+                           secs=time.time() - t_start, report_dir=job.out_dir))
+    shutil.rmtree(tmp, ignore_errors=True)
+    for w_ in warns:
+        log("Hinweis: " + w_)
+    return dict(output=final, report=rep, warnings=warns, segments=segs, res=res, SR=SR)
