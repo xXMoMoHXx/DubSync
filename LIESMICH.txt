@@ -1,0 +1,205 @@
+DubSync by MoMoH – Version 1.7.0 Beta
+=====================================
+Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
+
+
+WORUM GEHT ES?
+--------------
+Du hast einen Film oder eine Serienfolge in einer Fassung (z. B. Extended Cut mit
+englischem Ton) und eine Tonspur in einer anderen Sprache, die zu einer anderen
+Schnittfassung gehört (z. B. die kürzere deutsche Kino-, TV- oder DVD-Fassung).
+Legt man sie einfach darüber, läuft sie nach der ersten fehlenden Szene asynchron.
+
+DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, füllt
+Lücken mit dem Originalton und gibt eine Spur aus, die exakt so lang ist wie die
+Referenz und durchgehend synchron läuft.
+
+Die Sprachen sind frei wählbar: Englisch → Deutsch, Deutsch → Englisch, Japanisch →
+Deutsch (Anime) usw. Es funktioniert bei Filmen, Serien, Anime, Dokus – überall, wo es
+zwei Sprachfassungen mit unterschiedlicher Schnittfassung gibt.
+
+
+SO ARBEITET DUBSYNC
+-------------------
+1. Vergleich: Musik und Geräusche sind in beiden Sprachfassungen fast immer gleich, nur
+   die Stimmen unterscheiden sich. Daran werden die Spuren abschnittsweise verglichen.
+2. Szenen: Fehlende, zusätzliche und umgestellte Szenen (andere Reihenfolge) werden
+   erkannt – auf Wunsch im ganzen Film. Werbeblöcke in TV-Aufnahmen werden entfernt.
+3. Feinabgleich: Der Versatz wird alle 20 Sekunden auf Bruchteile einer Millisekunde
+   gemessen. PAL-Fassungen (4 % schneller) werden erkannt und ausgeglichen.
+4. Empfangsfehler: Fehlende oder doppelte Millisekunden (Empfangsausfall), Aussetzer und
+   Knackser in der anzupassenden Spur werden gefunden und nach Wahl behandelt.
+5. Sprechpausen: Eine Spracherkennung (Whisper) legt jeden Sprachwechsel in eine Pause,
+   damit nicht mitten im Wort umgeschaltet wird.
+6. Lautstärke: Eingefügte Stellen werden an den Pegel der angepassten Spur angeglichen
+   (EBU R128).
+7. Kontrolle: Vor dem Schreiben kannst du jeden Übergang anhören und verschieben.
+8. Ausgabe: Neue Tonspur(en) im gewünschten Format, auf Wunsch als fertige MKV mit Video,
+   Untertiteln, Kapitelmarken und einem Bericht.
+
+
+VORAUSSETZUNGEN
+---------------
+- Windows 10 oder 11 (64 Bit)
+- Python 3.12 (empfohlen) von https://www.python.org/downloads/
+  WICHTIG: beim Installieren "Add python.exe to PATH" anhaken.
+- Internetverbindung beim ersten Start und beim ersten Gebrauch der Spracherkennung
+- Freier Speicherplatz: ca. 1 GB für Programm und ffmpeg, dazu 0,5–3 GB je nach
+  Spracherkennungs-Modell
+
+
+INSTALLATION
+------------
+1. ZIP-Datei entpacken, z. B. nach C:\Tools\ (nicht direkt in "C:\Programme").
+2. DubSync_starten.bat doppelklicken. Beim ersten Start wird automatisch eingerichtet:
+   eigene Python-Umgebung, ffmpeg (ca. 100 MB, mit Fortschrittsbalken) und die
+   Spracherkennung (ca. 200 MB). Danach öffnet sich das Fenster.
+3. Falls Windows "Der Computer wurde durch Windows geschützt" meldet:
+   "Weitere Informationen" → "Trotzdem ausführen".
+4. Empfohlen: Menü Hilfe → Selbsttest. DubSync erzeugt einen kurzen Testfilm und prüft
+   in ca. 20 Sekunden, ob alles richtig funktioniert.
+
+Optional:
+- GPU_Unterstuetzung_installieren.bat – nur für NVIDIA-Grafikkarten (ca. 1 GB).
+- EXE_bauen.bat – erzeugt "dist\DubSync by MoMoH\DubSync by MoMoH.exe", die auch ohne
+  Python läuft. Immer den ganzen Ordner "dist\DubSync by MoMoH" mitnehmen.
+
+Neue Version: neben die alte entpacken (gleicher übergeordneter Ordner) und
+DubSync_starten.bat ausführen. ffmpeg und geladene Modelle werden übernommen, die
+Einstellungen bleiben erhalten.
+
+
+BEDIENUNG
+---------
+1. Quellen
+   - Referenz-Fassung: bestimmt Länge und Bild (Video oder nur Ton) + ihre Sprache.
+   - Anzupassende Fassung: die Spur, die passend gemacht wird + ihre Sprache.
+   - Tonspur jeweils im Auswahlfeld wählen. Pfade können auch eingefügt werden.
+   - "Weitere Spuren …": zusätzliche Spuren derselben Datei (z. B. Stereo-Fassung,
+     Kommentar) mit derselben Schnittliste anpassen.
+
+2. Ausgabe
+   - Zielformat (wird beim Start abgefragt), Bitrate, Kanäle, Abtastrate.
+   - Als MKV mit Video ausgeben, Original-Spuren behalten, Name der neuen Spur,
+     Haupt-Tonspur (spielt der Player automatisch), Dateiname, Zielordner.
+
+3. Optionen
+   - Lautstärke angleichen, Tempo (PAL) erkennen, Kapitelmarken, Hörproben + Bericht.
+   - Vor dem Schreiben prüfen: öffnet das Prüf-Fenster (siehe unten).
+   - Umgestellte Szenen erkennen: sucht jede Szene im ganzen Film.
+   - Empfangsfehler suchen, dann:
+       übernehmen        Fehler bleibt hörbar, aber zeitlich exakt (fehlende Millisekunden
+                         werden als Stille in der richtigen Länge eingefügt)
+       Referenz einsetzen  die betroffenen Millisekunden kommen aus der Referenz-Spur
+       glätten           kurze Fehler werden weich überblendet
+     Bei TV-Aufnahmen im .ts-Format werden Lücken zusätzlich anhand der Zeitstempel
+     erkannt und in der richtigen Länge aufgefüllt.
+
+4. Sprache & Untertitel
+   - Übergänge in Sprechpausen legen (max. Verlängerung einstellbar, Standard 3 s).
+   - Spracherkennung (Modell) und "Rechnen auf": Automatisch / NVIDIA (CUDA) /
+     AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
+   - Forced-Untertitel für eingefügte Stellen: aus einer Untertitelspur, einer SRT-Datei
+     oder automatisch erstellt und übersetzt (mehrere Sprachen möglich, optional DeepL).
+   - Untertitel der anzupassenden Fassung mit übertragen: z. B. deutsche TV-Untertitel
+     werden auf die lange Fassung umgerechnet und als eigene Spur eingefügt.
+
+5. Warteschlange
+   Aufträge mit "Hinzufügen" einreihen, dann "Start".
+   Menü Datei → "Staffel / Ordner hinzufügen": zwei Ordner wählen (Referenz- und
+   anzupassende Folgen). Die Folgen werden über S01E02, 1x02, "Folge 2" usw. im
+   Dateinamen zugeordnet und alle in die Warteschlange gestellt.
+
+PRÜF-FENSTER (Vor dem Schreiben prüfen)
+---------------------------------------
+Nach der Analyse erscheint eine Liste aller Übergänge mit Hinweisen (z. B. "mitten in
+Sprache"). Übergang auswählen → "Anhören" (Doppelklick geht auch). Mit den Knöpfen
+±10/100/500 ms verschieben. Unten stehen die Empfangsfehler – je Fehler wählbar:
+übernehmen oder Referenz einsetzen. Erst mit "Alles in Ordnung" wird geschrieben.
+Für ganze Staffeln kann man das Fenster abschalten.
+
+PROJEKTE
+--------
+Nach jeder Analyse wird <Name>.dubsync.json gespeichert. Über Datei → "Projekt laden"
+lässt sich dieselbe Analyse wiederverwenden, z. B. um ein anderes Zielformat zu erzeugen,
+ohne neu zu analysieren (dauert dann nur Sekunden bis wenige Minuten).
+
+SICHERHEITSPRÜFUNGEN
+--------------------
+- Vor dem Start wird geprüft, ob im Zielordner genug Platz ist.
+- Wäre ungewöhnlich viel Referenz-Ton nötig (über 20 %), fragt DubSync nach – meist ist
+  dann die falsche Datei, Folge oder Tonspur gewählt.
+
+
+ERGEBNIS (im Zielordner)
+------------------------
+   <Name>.mkv                 bzw. nur die Tondatei(en), wenn MKV abgewählt
+   <Name>_Bericht.html        Schnittliste, Empfangsfehler, Hinweise, Hörproben
+   <Name>_Hoerproben\         WAV-Dateien der Übergänge
+   <Name>.dubsync.json        gespeicherte Analyse (Projekt)
+   <Name>_Debug.log           nur im Debug-Modus
+
+
+FEHLER MELDEN
+-------------
+Diese Version ist eine Testversion. Rückmeldungen helfen sehr!
+1. Haken "Debug-Modus" über dem Protokoll setzen (geht auch während der Arbeit).
+2. Menü Hilfe → "Fehlerbericht erstellen". Das erzeugt eine ZIP mit Protokoll,
+   Systeminfos, Bericht und Projekt. Benutzername und persönliche Ordner werden dabei
+   automatisch entfernt, der DeepL-Schlüssel ist nie enthalten. Bei einem Fehler bietet
+   DubSync das automatisch an.
+3. Die ZIP im Forum anhängen und kurz beschreiben, was passiert ist und an welcher Stelle.
+
+
+BEKANNTE GRENZEN
+----------------
+- Erkannt wird über Musik und Geräusche. Bei langen Dialogen ohne Hintergrund kann ein
+  Übergang etwas ungenauer werden. Solche Stellen markieren Bericht und Prüf-Fenster.
+- Sehr kurze umgestellte Szenen (unter ca. 10 s) werden eventuell nicht erkannt und dann
+  mit Referenz-Ton gefüllt.
+- Empfangsfehler: Zeitverluste werden ab ca. 0,25 ms gefunden. Aussetzer und Knackser
+  werden nur gemeldet, wenn sie eindeutig sind – sehr leise Störungen können durchrutschen.
+- TrueHD, DTS-HD MA und Atmos werden gelesen, aber nicht wieder in diesen Formaten
+  ausgegeben. Atmos-/DTS:X-Objektdaten gehen verloren.
+- Die Offline-Übersetzung der Untertitel ist ordentlich, aber nicht perfekt.
+- Die Vulkan-Spracherkennung (AMD/Intel) ist neu und noch wenig getestet.
+
+
+HÄUFIGE PROBLEME
+----------------
+- "Python wurde nicht gefunden": Python 3.12 installieren und "Add python.exe to PATH"
+  anhaken, dann DubSync_starten.bat erneut ausführen.
+- "Whisper nicht installiert" (rot im Reiter Sprache & Untertitel): DubSync läuft trotzdem,
+  nur ohne eigene Untertitel und mit einfacher Pausenerkennung. Meist hilft Python 3.12.
+  Danach die Datei .venv\sprache_fehlgeschlagen.txt löschen und neu starten.
+- NVIDIA-Karte wird nicht genutzt ("cublas64_12.dll not found"):
+  GPU_Unterstuetzung_installieren.bat ausführen (bei der EXE danach EXE_bauen.bat neu).
+- ffmpeg-Download klappt nicht: ffmpeg.exe und ffprobe.exe von
+  https://www.gyan.dev/ffmpeg/builds/ laden und in den Ordner ffmpeg\bin legen.
+- Selbsttest nicht bestanden: Fehlerbericht erstellen und im Forum melden.
+
+
+KOMMANDOZEILE (ohne Fenster)
+----------------------------
+   .venv\Scripts\python.exe -m dubsync --en film.mkv --de deutsch.ac3 --out Zielordner
+        --format "AC3 (Dolby Digital)" [--ref-lang en --adj-lang de] [--err-mode keep]
+        [--subs-auto de,fr] [--extra-tracks 1] [--project Name.dubsync.json]
+
+
+PROJEKTSEITE, UPDATES, FEHLER MELDEN
+------------------------------------
+Projektseite und Downloads: https://github.com/xXMoMoHXx/DubSync
+Neue Versionen:             https://github.com/xXMoMoHXx/DubSync/releases
+                            (DubSync meldet sich beim Start selbst, wenn es eine neue gibt)
+Fehler melden:              https://github.com/xXMoMoHXx/DubSync/issues
+                            (Fehlerbericht-ZIP aus dem Menü Hilfe anhängen)
+
+
+RECHTLICHES
+-----------
+Bitte nur mit Filmen, Serien und Tonspuren verwenden, die du rechtmäßig besitzt.
+Nutzung auf eigene Gefahr; für Schäden an Dateien wird keine Haftung übernommen.
+DubSync steht unter der GNU General Public License v3 (siehe LICENSE): Du darfst es
+frei nutzen, weitergeben und verändern; veränderte Versionen müssen ebenfalls unter der
+GPL v3 mit Quelltext weitergegeben werden.
+Verwendete Fremdsoftware und deren Lizenzen: siehe DRITTANBIETER.txt.

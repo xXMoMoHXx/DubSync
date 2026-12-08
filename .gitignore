@@ -1,0 +1,20 @@
+# Python-Umgebung und Zwischendateien
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+
+# Große Downloads (werden beim Start automatisch geladen)
+ffmpeg/
+modelle/
+ffmpeg_dl.zip
+ffmpeg_tmp/
+
+# Ergebnisse und Protokolle
+*_Debug.log
+*_Bericht.html
+*_Hoerproben/
+*.dubsync.json
+DubSync_Fehlerbericht_*.zip

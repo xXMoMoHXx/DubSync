@@ -1,0 +1,26 @@
+DubSync by MoMoH – verwendete Fremdsoftware
+===========================================
+
+DubSync liefert diese Programme und Modelle nicht selbst mit, sondern lädt sie beim ersten
+Gebrauch von den offiziellen Quellen herunter. Es gelten die Lizenzen der jeweiligen Projekte.
+
+Programme und Bibliotheken
+- FFmpeg (Windows-Build von gyan.dev) – GPL v3        https://ffmpeg.org  /  https://www.gyan.dev/ffmpeg/builds/
+- Python                               – PSF-Lizenz     https://www.python.org
+- NumPy                                – BSD             https://numpy.org
+- faster-whisper                       – MIT             https://github.com/SYSTRAN/faster-whisper
+- CTranslate2                          – MIT             https://github.com/OpenNMT/CTranslate2
+- SentencePiece                        – Apache 2.0      https://github.com/google/sentencepiece
+- ONNX Runtime (Silero-VAD)            – MIT             https://onnxruntime.ai
+- whisper.cpp (Vulkan-Build von lemonade-sdk) – MIT      https://github.com/ggml-org/whisper.cpp
+                                                         https://github.com/lemonade-sdk/whisper.cpp-rocm
+- NVIDIA cuBLAS / cuDNN (nur optional) – NVIDIA-Lizenz  https://developer.nvidia.com
+- PyInstaller (nur für EXE_bauen.bat)  – GPL mit Ausnahme für erzeugte Programme
+
+Modelle
+- OpenAI Whisper (über Systran / ggerganov / mobiuslabs auf Hugging Face) – MIT
+- Argos-Translate-Übersetzungsmodelle (OPUS-MT-Daten) – https://github.com/argosopentech/argos-translate
+
+Dienste (optional)
+- DeepL API – es gelten die Nutzungsbedingungen von DeepL; der eigene Schlüssel wird nur
+  an DeepL gesendet und lokal in den Einstellungen gespeichert.
