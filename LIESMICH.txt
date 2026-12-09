@@ -1,4 +1,4 @@
-DubSync by MoMoH – Version 1.8.0 Beta
+DubSync by MoMoH – Version 1.8.1 Beta
 =====================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 

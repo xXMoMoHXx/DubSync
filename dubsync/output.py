@@ -189,7 +189,7 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
         cmd += ["-i", chapters_path]
         chap_idx = idx
         idx += 1
-    cmd += ["-map", "0:v?"]
+    cmd += ["-map", "0:V?"]   # V = echtes Video, ohne Coverbilder (sonst bleibt der Ton in Playern stumm)
     for ai in a_idx:
         cmd += ["-map", f"{ai}:a"]
     if keep_orig:

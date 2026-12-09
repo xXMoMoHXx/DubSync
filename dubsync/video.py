@@ -36,7 +36,7 @@ def detect_crop(path, v_rel, duration):
     found = []
     pts = [duration * f for f in (0.15, 0.3, 0.45, 0.6, 0.75)] if duration and duration > 60 else [0]
     for t in pts:
-        p = ff.run([ff.FFMPEG, "-hide_banner", "-nostdin", "-ss", f"{t:.2f}", "-i", path, "-map", f"0:v:{v_rel}",
+        p = ff.run([ff.FFMPEG, "-hide_banner", "-nostdin", "-ss", f"{t:.2f}", "-i", path, "-map", f"0:V:{v_rel}",
                     "-t", "4", "-vf", "cropdetect=limit=24:round=4:reset=0", "-f", "null", "-"], check=False)
         m = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", p.stderr)
         if m:
@@ -59,7 +59,7 @@ def fingerprints(path, info, progress=None, hw=True):
         flt.append(f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}")
     flt += [f"scale={W}:{H}:flags=area", "format=gray"]
     cmd = [ff.FFMPEG, "-v", "error", "-nostdin"] + (["-hwaccel", "auto"] if hw else []) + \
-          ["-i", path, "-map", f"0:v:{v['rel']}", "-an", "-sn", "-dn", "-vf", ",".join(flt),
+          ["-i", path, "-map", f"0:V:{v['rel']}", "-an", "-sn", "-dn", "-vf", ",".join(flt),
            "-f", "rawvideo", "pipe:1"]
     ff.dbg(f"[Bild] {ff.cmd_str(cmd)}")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)

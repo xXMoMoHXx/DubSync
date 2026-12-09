@@ -1,9 +1,13 @@
 {
-  "version": "1.8.0 Beta",
+  "version": "1.8.1 Beta",
   "url": "https://github.com/xXMoMoHXx/DubSync/releases",
   "date": "2026-12-09",
-  "text": "Neu: Bildabgleich – DubSync vergleicht jetzt auch das Bild beider Dateien und findet so Schnitte auch in langen Dialogszenen ohne Musik. Dazu NTSC/PAL, Letterbox und Senderlogos, Bildkontrolle im Bericht und ein Update-Fenster mit Änderungsliste.",
+  "text": "Fehlerbehebung: Enthielt die Referenz-Datei Coverbilder, blieb die fertige MKV in vielen Playern stumm. Behoben. Dazu alles aus 1.8.0 (Bildabgleich, NTSC/PAL, Update-Fenster).",
   "changes": {
+    "1.8.1 Beta": [
+      "Behoben: Enthielt die Referenz-Datei Coverbilder (z. B. cover.jpg in der MKV), wurden diese als zusätzliche Videospuren in die fertige MKV übernommen – viele Player spielten dann keinen Ton ab. Coverbilder werden jetzt weggelassen.",
+      "Behoben: Bei solchen Dateien konnte der Bildabgleich das falsche Video lesen."
+    ],
     "1.8.0 Beta": [
       "Neu: Bildabgleich. Haben beide Dateien ein Video, vergleicht DubSync zusätzlich kleine Bild-Fingerabdrücke. Fehlende oder umgestellte Szenen werden dadurch auch in langen Dialogszenen ohne Musik sicher gefunden.",
       "Neu: Schnitte werden auf den Kameraschnitt gelegt, wenn der Ton allein nicht eindeutig ist (bildgenau, danach weiter auf die Millisekunde über den Ton, wo möglich).",
