@@ -186,6 +186,8 @@ class App(tk.Tk):
         m.add_command(label="Projekt (gespeicherte Analyse) laden …", command=self._load_project)
         m.add_command(label="Staffel / Ordner hinzufügen …", command=self._add_season)
         m.add_separator()
+        m.add_command(label="Fertige Datei prüfen und reparieren …", command=self._check_file)
+        m.add_separator()
         m.add_command(label="Beenden", command=self._close)
         mb.add_cascade(label="Datei", menu=m)
         h = tk.Menu(mb, tearoff=0)
@@ -369,6 +371,51 @@ class App(tk.Tk):
                                                                      "Selbsttest NICHT bestanden ✗\n\n") +
                                                                     "\n".join(lines)),
                                           self.start_btn.config(state="normal")), threading.Event(), {}))
+            self.msgs.put(("done",))
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def _check_file(self):
+        """Eine fertige MKV-Datei prüfen (Verzahnung, Zeitstempel, Coverbilder) und bei Bedarf reparieren."""
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo(APP, "Bitte warten, bis der laufende Auftrag fertig ist.")
+            return
+        p = filedialog.askopenfilename(title="Fertige Datei prüfen", initialdir=self._initial_dir("out"),
+                                       filetypes=[("MKV-Videos", "*.mkv"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        from . import filecheck
+        self.log_txt.insert("end", "\n=== Fertige Datei prüfen ===\n")
+        ff.CANCEL.clear()
+        self.start_btn.config(state="disabled")
+        self.stop_btn.config(state="normal")
+
+        def prog(f, txt=""):
+            self.msgs.put(("prog", dict(overall=f, step_no=1, n_steps=1, step="Datei prüfen", step_frac=f,
+                                        detail=txt, eta_step=None, eta_total=None), 1, 1))
+
+        def work():
+            try:
+                r = filecheck.check_file(p, lambda m: self.msgs.put(("log", m)), prog,
+                                         ask_repair=lambda t: self._ui_call(
+                                             lambda: messagebox.askyesno(APP, t, parent=self)))
+                if r["ok"]:
+                    txt = "Die Datei ist in Ordnung ✓"
+                    if r["repaired"]:
+                        txt = ("Reparatur erfolgreich ✓\n\nDie reparierte Datei heißt:\n" +
+                               os.path.basename(r["repaired"]) + "\n\nDie Original-Datei ist unverändert; "
+                               "du kannst sie löschen, wenn die neue Datei gut läuft.")
+                else:
+                    txt = "Probleme gefunden ✗\n\n• " + "\n• ".join(r["problems"])
+                    if r["repaired"]:
+                        txt += "\n\nDie Datei „" + os.path.basename(r["repaired"]) + "“ bitte prüfen oder löschen."
+                self.msgs.put(("ui", lambda: messagebox.showinfo(APP, txt, parent=self), threading.Event(), {}))
+            except ff.Cancelled:
+                self.msgs.put(("log", "Prüfung abgebrochen."))
+            except Exception as e:
+                self.msgs.put(("log", f"FEHLER bei der Prüfung: {e}"))
+                self.msgs.put(("ui", lambda e=e: messagebox.showerror(APP, f"Prüfung nicht möglich:\n{e}", parent=self),
+                               threading.Event(), {}))
             self.msgs.put(("done",))
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()

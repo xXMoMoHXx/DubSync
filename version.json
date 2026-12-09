@@ -1,9 +1,16 @@
 {
-  "version": "1.9.1 Beta",
+  "version": "1.9.2 Beta",
   "url": "https://github.com/xXMoMoHXx/DubSync/releases",
   "date": "2026-12-09",
-  "text": "Neu: Die Kontrolle der fertigen Datei prüft jetzt auch die Zeitstempel der neuen Tonspur(en) und korrigiert sie bei Bedarf automatisch. Dazu alles aus 1.9.0: Prüfrunde mit Ton und Bild, Frage nach TV-Aufnahme, nie mehr einfach Stille, Standbilder im Prüf-Fenster, Ampel.",
+  "text": "Behoben: MKVs mit Untertiteln aus der Referenz konnten im Player nach wenigen Sekunden hängen bleiben, weil die neue Tonspur als Block weit hinten in der Datei lag. Neu: Prüfung der Verzahnung mit automatischer Reparatur und Menüpunkt „Fertige Datei prüfen und reparieren“ für ältere Dateien.",
   "changes": {
+    "1.9.2 Beta": [
+      "Behoben: Wurden Untertitel aus der Referenz übernommen, lag die neue Tonspur in der MKV als Block weit hinten in der Datei. Viele Player blieben dann nach wenigen Sekunden hängen. Die Untertitel werden jetzt über eine kleine Zwischendatei eingefügt.",
+      "Behoben: Die automatische Zeitstempel-Korrektur aus 1.9.1 konnte denselben Fehler beim Neu-Zusammenfügen wieder erzeugen.",
+      "Neu: Die Kontrolle der fertigen Datei prüft, ob alle Tonspuren richtig mit dem Bild verzahnt sind (auch die Original-Spuren). Wenn nicht, fügt DubSync die MKV automatisch neu zusammen und prüft noch einmal. Klappt das nicht, wird die Ampel rot.",
+      "Neu: Menü Datei → „Fertige Datei prüfen und reparieren …“ – prüft auch Dateien aus älteren Versionen und legt bei Bedarf eine reparierte Kopie an (Original bleibt unverändert, nichts wird neu kodiert).",
+      "Kommandozeile: neuer Befehl --check-file DATEI.mkv [--repair]."
+    ],
     "1.9.1 Beta": [
       "Neu: Die Kontrolle der fertigen Datei prüft die Zeitstempel der neuen Tonspur(en): lückenlos, richtiger Beginn, richtiges Ende.",
       "Neu: Werden Sprünge gefunden, fügt DubSync die MKV automatisch neu zusammen (der Ton selbst bleibt unverändert) und prüft noch einmal. Klappt das nicht, wird die Ampel rot und der Bericht nennt die Stelle."

@@ -172,6 +172,33 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
     default_audio: 0 = erste neue Spur, n = n-te Original-Tonspur (1-basiert).
     subs: [(srt-pfad, sprache3, titel, forced)]; die erste Forced-Spur wird Standard."""
     vp = video_info["path"]
+    P = progress or (lambda f: None)
+    side = None
+    if keep_orig and video_info["subs"]:
+        # Original-Untertitel zuerst in eine kleine Zwischendatei: Liest ffmpeg sie aus der großen
+        # Videodatei, wartet es dort auf den nächsten Untertitel und schreibt die neue Tonspur als
+        # Block weit hinten in die Datei – Player bleiben dann hängen (Fehler bis 1.9.1).
+        side = out_path[:-4] + ".untertitel.mks"
+        xc = [ff.FFMPEG, "-v", "error", "-y", "-i", vp, "-map", "0:s", "-c", "copy"]
+        if any(s["codec"] == "mov_text" for s in video_info["subs"]):
+            xc += ["-c:s", "srt"]  # MP4-Untertitel können nicht 1:1 ins MKV
+        xc += ["-f", "matroska", side]
+        try:
+            ff.run_progress(xc, video_info["duration"], lambda f: P(0.3 * f))
+        except Exception:
+            if os.path.exists(side):
+                os.remove(side)
+            raise
+    try:
+        _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, chapters_path,
+             (lambda f: P(0.3 + 0.7 * f)) if side else P, side)
+    finally:
+        if side and os.path.exists(side):
+            os.remove(side)
+
+
+def _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, chapters_path, P, side):
+    vp = video_info["path"]
     cmd = [ff.FFMPEG, "-v", "error", "-y", "-i", vp]
     idx = 1
     a_idx = []
@@ -183,6 +210,11 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
     for sub in subs:
         cmd += ["-itsoffset", f"{offset:.6f}", "-i", sub[0]]
         s_idx.append(idx)
+        idx += 1
+    side_idx = None
+    if side:
+        cmd += ["-i", side]
+        side_idx = idx
         idx += 1
     chap_idx = None
     if chapters_path:
@@ -196,11 +228,9 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
         cmd += ["-map", "0:a?"]
     for si in s_idx:
         cmd += ["-map", f"{si}:s"]
-    if keep_orig:
-        cmd += ["-map", "0:s?"]
+    if side_idx is not None:
+        cmd += ["-map", f"{side_idx}:s"]
     cmd += ["-map", "0:t?", "-c", "copy"]
-    if any(s["codec"] == "mov_text" for s in video_info["subs"]):
-        cmd += ["-c:s", "srt"]  # MP4-Untertitel können nicht 1:1 ins MKV
     if chap_idx is not None:
         cmd += ["-map_chapters", str(chap_idx)]
     cmd += ["-disposition:a", "0"]
@@ -219,7 +249,4 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
             cmd += [f"-disposition:s:{n}", disp, f"-metadata:s:s:{n}", f"language={lang}",
                     f"-metadata:s:s:{n}", f"title={title}"]
     cmd += [out_path]
-    if progress:
-        ff.run_progress(cmd, video_info["duration"], progress)
-    else:
-        ff.run(cmd)
+    ff.run_progress(cmd, video_info["duration"], P)
