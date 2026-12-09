@@ -22,6 +22,7 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 - **Nie einfach Stille:** Fehlt etwas, wird erst nachgesucht, dann Referenz-Ton eingesetzt – Stille nur, wo die Referenz selbst still ist *(neu in 1.9)*
 - **Prüfrunde** *(neu in 1.9)*: Vor dem Schreiben wird alles mit Ton und Bild gegengeprüft – fehlendes Studio-Logo, stummer Abspann, scheinbar fehlende Szenen an anderer Stelle, falsche weite Zuordnungen, doppelt verwendete Stücke und Pegelsprünge werden erkannt und als Prüfpunkte vorgelegt
 - **Ampel** (grün/gelb/rot) und **Kontrolle der fertigen Datei** (Spuren, Länge, überall Ton, Synchronität, lückenlose Zeitstempel – werden bei Bedarf automatisch korrigiert) *(neu in 1.9)*
+- **Spuren richtig verzahnt:** Die Kontrolle prüft, ob jede Tonspur in der Datei beim passenden Bild liegt, und repariert das automatisch; über *Datei → Fertige Datei prüfen und reparieren* auch für ältere Dateien *(neu in 1.9.2)*
 - **Übergänge in Sprechpausen** dank Spracherkennung (Whisper) – kein Umschalten mitten im Wort
 - **Lautstärke** der eingefügten Stellen wird angeglichen (EBU R128)
 - **Prüf-Fenster:** Prüfpunkte entscheiden, jeden Übergang anhören und verschieben – mit Standbildern beider Fassungen nebeneinander

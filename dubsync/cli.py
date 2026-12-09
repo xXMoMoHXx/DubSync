@@ -6,6 +6,9 @@ from .pipeline import Job, run_job
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "--check-file":
+        return check_file(argv[1:])
     ap = argparse.ArgumentParser(prog="dubsync", description="Deutsche Tonspur an englische Fassung anpassen")
     ap.add_argument("--en", required=True)
     ap.add_argument("--en-track", type=int, default=0)
@@ -63,6 +66,18 @@ def main(argv=None):
     job.debug = a.debug
     r = run_job(job, print, prog, debug=(lambda m: print(m, file=sys.stderr)) if a.debug else None)
     return r
+
+
+def check_file(argv):
+    """dubsync --check-file DATEI.mkv [--repair] – fertige Datei prüfen und bei Bedarf reparieren."""
+    from . import filecheck
+    ap = argparse.ArgumentParser(prog="dubsync --check-file")
+    ap.add_argument("path")
+    ap.add_argument("--repair", action="store_true", help="bei Fehlern eine reparierte Kopie anlegen")
+    a = ap.parse_args(argv)
+    r = filecheck.check_file(a.path, print, ask_repair=lambda t: a.repair)
+    print("OK" if r["ok"] else "PROBLEME")
+    return 0 if r["ok"] else 1
 
 
 if __name__ == "__main__":

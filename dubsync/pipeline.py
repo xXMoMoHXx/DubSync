@@ -12,6 +12,7 @@ import numpy as np
 
 from . import analysis as A
 from . import ff, output as O, report, speech as SP, translate as TR, video as VID, checks as CK
+from . import filecheck as FC
 from .loudness import integrated_loudness
 
 
@@ -1680,78 +1681,6 @@ def set_error_action(segs, err, action, res):
     return segs
 
 
-TS_TOL = 0.002      # Zeitstempel-Sprünge ab 2 ms gelten als Fehler
-
-
-def _packet_times(path, a_rel):
-    """Zeitstempel aller Pakete einer Tonspur: dict(n, first, end, jumps=[(zeit, sprung_s)])."""
-    p = ff.run([ff.FFPROBE, "-v", "error", "-select_streams", f"a:{a_rel}", "-show_entries",
-                "packet=pts_time,duration_time", "-of", "csv=p=0", path], check=False)
-    n, first, prev_end, jumps = 0, None, None, []
-    for line in p.stdout.splitlines():
-        parts = line.strip().split(",")
-        if len(parts) < 2:
-            continue
-        try:
-            pts, dur = float(parts[0]), float(parts[1])
-        except ValueError:          # „N/A“
-            continue
-        n += 1
-        if first is None:
-            first = pts
-        if prev_end is not None and abs(pts - prev_end) > TS_TOL:
-            jumps.append((pts, pts - prev_end))
-        prev_end = pts + dur
-    return dict(n=n, first=first, end=prev_end, jumps=jumps)
-
-
-def _ts_problems(path, tracks, exp_start, exp_dur):
-    """Zeitstempel der neuen Tonspuren prüfen. tracks: [(a_rel, titel)]. -> (probleme je Spur, Zeilen)"""
-    bad, lines = {}, []
-    for a_rel, title in tracks:
-        r = _packet_times(path, a_rel)
-        pr = []
-        if r["n"] == 0:
-            pr.append("keine Tonpakete gefunden")
-        else:
-            if r["jumps"]:
-                t0, dj = r["jumps"][0]
-                pr.append(f"{len(r['jumps'])} Sprung/Sprünge in den Zeitstempeln (erster bei {ff.fmt_time(t0)}: "
-                          f"{dj * 1000:+.0f} ms)")
-            if abs(r["first"] - exp_start) > 0.005:
-                pr.append(f"beginnt bei {r['first']:.3f} s statt {exp_start:.3f} s")
-            if abs(r["end"] - (exp_start + exp_dur)) > 0.1:
-                pr.append(f"endet bei {ff.fmt_time(r['end'])} statt {ff.fmt_time(exp_start + exp_dur)}")
-        ff.dbg(f"[Kontrolle] Zeitstempel Spur a:{a_rel}: {r['n']} Pakete, Beginn {r['first']}, Ende {r['end']}, "
-               f"{len(r['jumps'])} Sprünge")
-        if pr:
-            bad[a_rel] = (title, pr)
-        else:
-            lines.append(f"Zeitstempel von „{title}“ lückenlos ({r['n']} Pakete, {ff.fmt_time(r['first'])} – "
-                         f"{ff.fmt_time(r['end'])}).")
-    return bad, lines
-
-
-def _fix_timestamps(final, bad, exp_start, duration, P):
-    """MKV neu zusammenfügen; die betroffenen Tonspuren bekommen durchgehende Zeitstempel (Ton unverändert).
-    Gibt den Pfad der neuen Datei zurück oder wirft einen Fehler."""
-    tmp = final[:-4] + ".zeitstempel.mkv"
-    cmd = [ff.FFMPEG, "-v", "error", "-y", "-i", final, "-map", "0", "-c", "copy", "-map_metadata", "0",
-           "-map_chapters", "0"]
-    for a_rel in bad:
-        start = f"{exp_start:.6f}/TB"
-        cmd += [f"-bsf:a:{a_rel}", f"setts=pts=if(N\\,PREV_OUTPTS+PREV_OUTDURATION\\,{start})"
-                                   f":dts=if(N\\,PREV_OUTDTS+PREV_OUTDURATION\\,{start})"]
-    cmd += [tmp]
-    try:
-        ff.run_progress(cmd, duration, P)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
-    return tmp
-
-
 def _verify_output(job, final, audio_files, video_info, n_subs, res, segs, log, P, eng_off=0.0):
     """Die fertige Datei noch einmal einlesen und prüfen. Gibt dict(ok, lines, problems) zurück."""
     lines, problems = [], []
@@ -1781,48 +1710,72 @@ def _verify_output(job, final, audio_files, video_info, n_subs, res, segs, log, 
         if not problems:
             lines.append(f"Spuren in Ordnung: {len(info['video'])} Video, {len(info['audio'])} Ton, "
                          f"{len(info['subs'])} Untertitel, keine überflüssigen Spuren.")
-    # Zeitstempel der neuen Tonspur(en): lückenlos, richtiger Beginn, richtiges Ende – sonst korrigieren
-    P(0.0, "Zeitstempel der Tonspur(en) werden geprüft")
+    # Ein Durchlauf über alle Pakete: Zeitstempel der neuen Tonspur(en) (lückenlos, Beginn, Ende) und
+    # Verzahnung aller Tonspuren mit dem Bild – bei Fehlern einmal neu zusammenfügen und erneut prüfen
+    P(0.0, "Zeitstempel und Verzahnung werden geprüft")
+    tracks = [(i, a[2]) for i, a in enumerate(audio_files)]
     if video_info is not None:
         exp_start = eng_off
         vs0 = video_info["video"][0]["start_time"] - video_info["start_time"] if video_info["video"] else 0.0
         if info["video"]:
             exp_start = (info["video"][0]["start_time"] - info["start_time"]) + eng_off - vs0
-        tracks = [(i, a[2]) for i, a in enumerate(audio_files)]
-        bad, tl = _ts_problems(final, tracks, exp_start, res["E_dur"])
-        if bad:
-            for a_rel, (title, pr) in bad.items():
-                log(f"  ! Zeitstempel von „{title}“: " + "; ".join(pr) + " – wird korrigiert …")
-            need = os.path.getsize(final) + 200e6
-            if shutil.disk_usage(os.path.dirname(os.path.abspath(final))).free < need:
+        titles = {a["rel"]: a.get("title") or f"{a['lang']} {a['codec'].upper()}" for a in info["audio"]}
+        titles.update({i: t for i, t in tracks})
+        sc = FC.scan(final, lambda f: P(0.15 * f, "Zeitstempel und Verzahnung werden geprüft"))
+        bad, tl = FC.ts_problems(sc, tracks, exp_start, res["E_dur"])
+        il = FC.il_problems(sc, titles)
+        for a_rel, (title, pr) in bad.items():
+            log(f"  ! Zeitstempel von „{title}“: " + "; ".join(pr) + " – wird korrigiert …")
+        for a_rel, txt in il.items():
+            log(f"  ! Verzahnung: {txt} – Datei wird neu zusammengefügt …")
+        if bad or il:
+            def fail(why):
                 for a_rel, (title, pr) in bad.items():
-                    problems.append(f"Zeitstempel von „{title}“: " + "; ".join(pr) +
-                                    f" – Korrektur nicht möglich, zu wenig freier Speicher ({need / 1e9:.1f} GB nötig)")
+                    problems.append(f"Zeitstempel von „{title}“: " + "; ".join(pr) + f" – {why}")
+                for a_rel, txt in il.items():
+                    problems.append(f"Verzahnung: {txt} – {why}. {FC.HANG}")
+            need = FC.space_needed(final)
+            if shutil.disk_usage(os.path.dirname(os.path.abspath(final))).free < need:
+                fail(f"Korrektur nicht möglich, zu wenig freier Speicher ({need / 1e9:.1f} GB nötig)")
             else:
+                tmp = final[:-4] + ".neu.mkv"
                 try:
-                    tmp = _fix_timestamps(final, bad, exp_start, video_info["duration"],
-                                          lambda f: P(0.3 * f, "Zeitstempel werden korrigiert"))
-                    bad2, tl2 = _ts_problems(tmp, tracks, exp_start, res["E_dur"])
-                    if bad2:
+                    FC.remux(final, tmp, {a_rel: exp_start for a_rel in bad},
+                             lambda f: P(0.15 + 0.15 * f, "Datei wird neu zusammengefügt"), video_info["duration"],
+                             sep_audio=list(il))
+                    sc2 = FC.scan(tmp)
+                    bad2, tl2 = FC.ts_problems(sc2, tracks, exp_start, res["E_dur"])
+                    il2 = FC.il_problems(sc2, titles)
+                    moved = [x for x in FC.shifted(sc, sc2) if not any(f"Tonspur {r + 1} " in x for r in bad)]
+                    if bad2 or il2 or moved:
+                        for x in moved:
+                            problems.append("Neu zusammenfügen: " + x)
                         os.remove(tmp)
-                        for a_rel, (title, pr) in bad2.items():
-                            problems.append(f"Zeitstempel von „{title}“: " + "; ".join(pr) +
-                                            " – Korrektur hat nicht geholfen")
+                        bad, il = bad2, il2
+                        fail("Korrektur hat nicht geholfen")
                     else:
                         os.replace(tmp, final)
                         info = ff.probe(final)
                         tl = tl2
-                        lines.append("Zeitstempel korrigiert: " + ", ".join(f"„{t}“" for t, _ in bad.values()) +
-                                     " – jetzt lückenlos.")
+                        if bad:
+                            lines.append("Zeitstempel korrigiert: " + ", ".join(f"„{t}“" for t, _ in bad.values()) +
+                                         " – jetzt lückenlos.")
+                        if il:
+                            lines.append("Spuren neu verzahnt – jetzt liegen alle Tonspuren richtig beim Bild.")
+                        il = {}
                 except ff.Cancelled:
                     raise
                 except Exception as e:
-                    for a_rel, (title, pr) in bad.items():
-                        problems.append(f"Zeitstempel von „{title}“: " + "; ".join(pr) + f" – Korrektur fehlgeschlagen: {e}")
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                    fail(f"Korrektur fehlgeschlagen: {e}")
         lines += tl
+        if sc["video"] and not any("Verzahnung" in x or "verzahnt" in x for x in problems + lines) and not il:
+            lines.append(f"Spuren richtig verzahnt: alle {len(info['audio'])} Tonspur(en) liegen in der Datei "
+                         f"beim passenden Bild.")
     else:
         for path, lang3, title in audio_files:
-            bad, tl = _ts_problems(path, [(0, title)], 0.0, res["E_dur"])
+            bad, tl = FC.ts_problems(FC.scan(path), [(0, title)], 0.0, res["E_dur"])
             for a_rel, (t, pr) in bad.items():
                 problems.append(f"Zeitstempel von „{t}“: " + "; ".join(pr))
             lines += tl
