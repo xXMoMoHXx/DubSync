@@ -558,7 +558,8 @@ class App(tk.Tk):
         f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Checkbutton(f, text="Umgestellte Szenen erkennen (im ganzen Film suchen)",
                         variable=self.reorder).pack(side="left")
-        ttk.Checkbutton(f, text="Empfangsfehler suchen, dann:", variable=self.detect_err).pack(side="left", padx=(16, 4))
+        ttk.Checkbutton(f, text="Empfangsfehler suchen (fragt beim Start: TV-Aufnahme?), dann:",
+                        variable=self.detect_err).pack(side="left", padx=(16, 4))
         ttk.Combobox(f, textvariable=self.err_mode, values=list(ERR_MODES), state="readonly", width=34) \
             .pack(side="left")
         r += 1
@@ -1211,6 +1212,17 @@ class App(tk.Tk):
             if j not in todo:
                 todo.append(j)
                 n_jobs += 1
+            if j["job"].detect_errors and not j.get("tv_asked"):
+                ans = self._ui_call(lambda j=j: self._ask_tv(j))
+                if ans is None:
+                    self.msgs.put(("log", "Abgebrochen (Frage nach TV-Aufnahme)."))
+                    break
+                for x in self.jobs:      # gilt für alle wartenden Aufträge (ganze Staffel)
+                    if x["status"] == "wartet" and x["job"].detect_errors and not x.get("tv_asked"):
+                        x["job"].tv_recording = ans
+                        x["tv_asked"] = True
+                self.msgs.put(("log", "TV-Aufnahme: " + ("ja – Empfangsfehler werden gesucht." if ans else
+                                                         "nein – kleine Versatzsprünge gelten als Schnittunterschiede.")))
             done += 1
             self.msgs.put(("status", j, "läuft"))
             self.msgs.put(("start", time.time()))
@@ -1222,7 +1234,9 @@ class App(tk.Tk):
                               ask=lambda q: self._ui_call(lambda: messagebox.askyesno(APP, q)),
                               review=lambda data: self._ui_call(lambda: self._review(data)))
                 j["result"] = res
-                st = "fertig" + (f" ({len(res['warnings'])} Hinweise)" if res["warnings"] else "")
+                col = (res.get("ampel") or ("", ""))[0]
+                st = "fertig" + (f" – {col.upper()}" if col else "") + \
+                    (f" ({len(res['warnings'])} Hinweise)" if res["warnings"] else "")
                 self.msgs.put(("status", j, st))
             except ff.Cancelled:
                 self.msgs.put(("status", j, "abgebrochen"))
@@ -1236,6 +1250,27 @@ class App(tk.Tk):
                     APP, f"Beim Auftrag ist ein Fehler aufgetreten:\n\n{e}\n\nFehlerbericht für das Forum "
                          "erstellen?") and self._bugreport(jj), threading.Event(), {}))
         self.msgs.put(("done",))
+
+    def _ask_tv(self, j):
+        """Nach dem Start einmal fragen: Ist die anzupassende Fassung eine TV-Aufnahme? True/False/None."""
+        from .pipeline import guess_tv
+        waiting = [x for x in self.jobs if x["status"] == "wartet" and x["job"].detect_errors and not x.get("tv_asked")]
+        g, why = guess_tv(j["job"].de_path)
+        hint = {True: "eher JA (TV-Aufnahme)", False: "eher NEIN (keine TV-Aufnahme)",
+                None: "nicht sicher"}[g] + f" – {why}"
+        more = f"\n\nDie Antwort gilt für alle {len(waiting)} wartenden Aufträge." if len(waiting) > 1 else ""
+        self.deiconify()
+        self.lift()
+        return messagebox.askyesnocancel(
+            f"{APP} – TV-Aufnahme?",
+            "Ist die anzupassende Fassung eine TV-Aufnahme (z. B. mit dem Receiver aufgenommen)?\n\n"
+            f"Datei: {os.path.basename(j['job'].de_path)}\n"
+            f"Einschätzung von DubSync: {hint}\n\n"
+            "JA: Es werden Empfangsfehler gesucht (fehlende Millisekunden, Aussetzer, Knackser) und so "
+            "behandelt, wie unter „Optionen“ eingestellt.\n"
+            "NEIN (z. B. DVD, Blu-ray, WEB): Es gibt keine Empfangsfehler. Kleine Versatzsprünge werden als "
+            "Schnittunterschiede behandelt – Fehlendes kommt aus der Referenz, nie Stille.\n\n"
+            "Abbrechen: nicht starten." + more, parent=self)
 
     def _ui_call(self, fn):
         """Aus dem Arbeits-Thread: fn im Fenster-Thread ausführen und auf das Ergebnis warten."""

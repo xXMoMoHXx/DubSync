@@ -379,6 +379,39 @@ def _sim(FE, FG, x0, x1, d):
     return (c[k:] - c[:-k]) / k
 
 
+def _blend_video(arr, vsim, z0, z1, d):
+    if vsim is None:
+        return arr
+    v = vsim(z0, z1, d)
+    ok = np.isfinite(v)
+    if ok.mean() > 0.5:
+        k = 31
+        vv = np.where(ok, v, 0.0)
+        c = np.cumsum(np.pad(vv, (k // 2 + 1, k // 2), mode="edge"))
+        vv = (c[k:] - c[:-k]) / k
+        arr[ok] = 0.5 * arr[ok] + 0.5 * vv[ok]
+    return arr
+
+
+def edge_trim(FE, FG, run, head, tau=0.15, vsim=None):
+    """Anfang (head=True) bzw. Ende des ersten/letzten Bereichs prüfen: Ab welchem Frame passt die
+    anzupassende Spur wirklich? Vorher (bzw. danach) wird Referenz-Ton genommen – z. B. ein Studio-Logo
+    (MGM-Löwe), das in der anzupassenden Fassung fehlt oder anders klingt. Rückgabe: Frame."""
+    d = run.d
+    if head:
+        z0, z1 = 0, min(FE.shape[1], run.chunks[0][0] + CHUNK)
+    else:
+        z0, z1 = max(0, run.chunks[-1][0]), FE.shape[1]
+    if z1 - z0 < 50:
+        return z0 if head else z1
+    s = _blend_video(_sim(FE, FG, z0, z1, d), vsim, z0, z1, d) - tau
+    if head:
+        suf = np.cumsum(s[::-1])[::-1]          # suf[i] = Summe s[i:]
+        return z0 + int(np.argmax(suf))
+    pre = np.cumsum(s)                          # pre[i] = Summe s[:i+1]
+    return z0 + int(np.argmax(pre)) + 1
+
+
 def find_cut(FE, FG, A, B, tau=0.15, L0=None, vsim=None):
     """Schnittstellen zwischen Lauf A und B.
     Ergebnis (c1, c2) in Frames: bis c1 Deutsch mit Versatz A.d, ab c2 Deutsch mit Versatz B.d,
@@ -394,18 +427,9 @@ def find_cut(FE, FG, A, B, tau=0.15, L0=None, vsim=None):
         z1 += extra
     z0 = max(0, z0)
     z1 = min(FE.shape[1], z1)
-    sA = _sim(FE, FG, z0, z1, dA)
-    sB = _sim(FE, FG, z0, z1, dB)
-    if vsim is not None:      # Bildabgleich mitverwenden (vor allem bei Dialogen ohne Musik)
-        for arr, d in ((sA, dA), (sB, dB)):
-            v = vsim(z0, z1, d)
-            ok = np.isfinite(v)
-            if ok.mean() > 0.5:
-                k = 31
-                vv = np.where(ok, v, 0.0)
-                c = np.cumsum(np.pad(vv, (k // 2 + 1, k // 2), mode="edge"))
-                vv = (c[k:] - c[:-k]) / k
-                arr[ok] = 0.5 * arr[ok] + 0.5 * vv[ok]
+    # Bildabgleich mitverwenden (vor allem bei Dialogen ohne Musik)
+    sA = _blend_video(_sim(FE, FG, z0, z1, dA), vsim, z0, z1, dA)
+    sB = _blend_video(_sim(FE, FG, z0, z1, dB), vsim, z0, z1, dB)
     sA -= tau
     sB -= tau
     n = z1 - z0

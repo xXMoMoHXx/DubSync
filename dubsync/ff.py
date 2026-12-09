@@ -173,6 +173,15 @@ def fmt_time(t, ms=True):
     return ("-" if neg else "") + txt
 
 
+def _ratio(txt):
+    """„16:9“ -> 1.777…; ungültig/„0:1“ -> None."""
+    try:
+        a, b = (float(x) for x in str(txt).split(":"))
+        return a / b if a > 0 and b > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
 def probe(path):
     p = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
              "-show_chapters", path])
@@ -182,7 +191,7 @@ def probe(path):
     fstart = float(fmt.get("start_time", 0) or 0)
     info = {"path": path, "duration": fdur, "start_time": fstart, "audio": [], "subs": [],
             "format_name": fmt.get("format_name", ""), "size": int(fmt.get("size", 0) or 0),
-            "video": [], "chapters": []}
+            "video": [], "chapters": [], "covers": 0}
     for s in data.get("streams", []):
         tags = s.get("tags", {}) or {}
         lang = tags.get("language", "und")
@@ -193,7 +202,7 @@ def probe(path):
         st = float(st) if st not in (None, "N/A") else fstart
         kind = s.get("codec_type")
         base = {"index": s["index"], "codec": s.get("codec_name", "?"), "lang": lang, "title": title,
-                "duration": dur, "start_time": st}
+                "duration": dur, "start_time": st, "default": bool((s.get("disposition") or {}).get("default"))}
         if kind == "audio":
             base.update(channels=int(s.get("channels", 2) or 2),
                         layout=s.get("channel_layout", ""),
@@ -206,9 +215,14 @@ def probe(path):
             base.update(rel=len(info["subs"]), text=s.get("codec_name") in TEXT_SUBS,
                         forced=bool((s.get("disposition") or {}).get("forced")))
             info["subs"].append(base)
-        elif kind == "video" and not (s.get("disposition") or {}).get("attached_pic"):
+        elif kind == "video" and (s.get("disposition") or {}).get("attached_pic"):
+            info["covers"] += 1          # Coverbild (kein echtes Video)
+        elif kind == "video":
             base.update(rel=len(info["video"]), width=s.get("width"), height=s.get("height"),
-                        fps=s.get("r_frame_rate"))
+                        fps=s.get("r_frame_rate"), dar=_ratio(s.get("display_aspect_ratio")))
+            if not base["dar"] and s.get("width") and s.get("height"):
+                sar = _ratio(s.get("sample_aspect_ratio")) or 1.0
+                base["dar"] = s["width"] / s["height"] * sar
             info["video"].append(base)
     for c in data.get("chapters", []):
         info["chapters"].append({"start": float(c["start_time"]), "end": float(c["end_time"]),

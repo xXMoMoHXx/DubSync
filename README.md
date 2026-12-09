@@ -18,10 +18,13 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 - **Bildabgleich** *(neu in 1.8)*: Haben beide Dateien ein Video, vergleicht DubSync auch das Bild – Schnitte werden so auch in langen Dialogszenen ohne Musik gefunden und auf den Kameraschnitt gelegt. Andere Auflösung, schwarze Balken und Senderlogos stören nicht
 - **NTSC und PAL** *(neu in 1.8)*: 3:2-Pulldown, Halbbilder und variable Bildraten werden berücksichtigt – eine PAL-Fassung lässt sich an eine NTSC-Quelle anpassen und umgekehrt
 - **Auf Bruchteile einer Millisekunde synchron**, PAL-Fassungen (4 % schneller) werden ausgeglichen
-- **Empfangsfehler** in TV-Aufnahmen (fehlende Millisekunden, Aussetzer, Knackser): übernehmen, ersetzen oder glätten
+- **Empfangsfehler** in TV-Aufnahmen (fehlende Millisekunden, Aussetzer, Knackser): übernehmen, ersetzen oder glätten – DubSync fragt beim Start, ob es eine TV-Aufnahme ist *(neu in 1.9)*
+- **Nie einfach Stille:** Fehlt etwas, wird erst nachgesucht, dann Referenz-Ton eingesetzt – Stille nur, wo die Referenz selbst still ist *(neu in 1.9)*
+- **Prüfrunde** *(neu in 1.9)*: Vor dem Schreiben wird alles mit Ton und Bild gegengeprüft – fehlendes Studio-Logo, stummer Abspann, scheinbar fehlende Szenen an anderer Stelle, falsche weite Zuordnungen, doppelt verwendete Stücke und Pegelsprünge werden erkannt und als Prüfpunkte vorgelegt
+- **Ampel** (grün/gelb/rot) und **Kontrolle der fertigen Datei** (Spuren, Länge, überall Ton, Synchronität, lückenlose Zeitstempel – werden bei Bedarf automatisch korrigiert) *(neu in 1.9)*
 - **Übergänge in Sprechpausen** dank Spracherkennung (Whisper) – kein Umschalten mitten im Wort
 - **Lautstärke** der eingefügten Stellen wird angeglichen (EBU R128)
-- **Prüf-Fenster:** jeden Übergang vor dem Schreiben anhören und verschieben
+- **Prüf-Fenster:** Prüfpunkte entscheiden, jeden Übergang anhören und verschieben – mit Standbildern beider Fassungen nebeneinander
 - **Alle gängigen Formate** lesen (MKV, MP4, AVI, M2TS, TS …; AC3, E-AC3, DTS, DTS-HD, TrueHD, AAC, MP3, FLAC …)
 - **Ausgabe** als FLAC, AC3, E-AC3, DTS, AAC, Opus, MP3 oder WAV – in Stereo, 5.1 oder 7.1 – oder als fertige **MKV**
 - **Forced-Untertitel** für die eingefügten Stellen: aus vorhandenen Untertiteln oder automatisch erkannt und übersetzt (offline oder mit DeepL)

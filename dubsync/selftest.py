@@ -239,7 +239,7 @@ def run(log, progress=None, debug=None):
         ins = [s for s in r["segments"] if s["src"] == "en"]
         hit = any(abs(s["a"] - cut[0]) < 0.1 and abs(s["b"] - cut[1]) < 0.1 for s in ins)   # ±2,5 Bilder
         pal = abs(float(r["res"]["ratio"]) - 25 * 1001 / 24000) < 1e-5
-        good = hit and pal and r["res"].get("vE") is not None
+        good = hit and pal and r["res"].get("video_used")
         ok &= good
         lines.append(f"{'✓' if good else '✗'} Bildabgleich (NTSC ↔ PAL, Balken, Logo): Schnitt in Dialogszene "
                      + ("bildgenau gefunden" if hit else "nicht genau gefunden: "

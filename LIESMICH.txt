@@ -1,4 +1,4 @@
-DubSync by MoMoH – Version 1.8.1 Beta
+DubSync by MoMoH – Version 1.9.1 Beta
 =====================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -31,16 +31,21 @@ SO ARBEITET DUBSYNC
    erkannt – auf Wunsch im ganzen Film. Werbeblöcke in TV-Aufnahmen werden entfernt.
 4. Feinabgleich: Der Versatz wird alle 20 Sekunden auf Bruchteile einer Millisekunde
    gemessen. PAL-Fassungen (4 % schneller) werden erkannt und ausgeglichen.
-5. Empfangsfehler: Fehlende oder doppelte Millisekunden (Empfangsausfall), Aussetzer und
-   Knackser in der anzupassenden Spur werden gefunden und nach Wahl behandelt.
+5. Versatzsprünge und Empfangsfehler: Nach dem Start fragt DubSync, ob die anzupassende
+   Fassung eine TV-Aufnahme ist. Nur dann werden Empfangsfehler (fehlende Millisekunden,
+   Aussetzer, Knackser) gesucht und nach Wahl behandelt. Sonst gelten kleine
+   Versatzsprünge als Schnittunterschiede. Fehlendes wird nie einfach mit Stille gefüllt.
 6. Sprechpausen: Eine Spracherkennung (Whisper) legt jeden Sprachwechsel in eine Pause,
    damit nicht mitten im Wort umgeschaltet wird.
 7. Lautstärke: Eingefügte Stellen werden an den Pegel der angepassten Spur angeglichen
    (EBU R128).
-8. Kontrolle: Zum Schluss wird jeder Abschnitt im Bild gegengeprüft. Vor dem Schreiben
-   kannst du jeden Übergang anhören und verschieben.
+8. Prüfrunde: Die fertige Schnittliste wird mit Ton und Bild gegengeprüft. Was nicht
+   eindeutig ist, wird ein Prüfpunkt (siehe unten). Im Prüf-Fenster entscheidest du,
+   hörst jeden Übergang an und siehst Standbilder beider Fassungen.
 9. Ausgabe: Neue Tonspur(en) im gewünschten Format, auf Wunsch als fertige MKV mit Video,
    Untertiteln, Kapitelmarken und einem Bericht.
+10. Schlusskontrolle: Die fertige Datei wird noch einmal eingelesen und geprüft (Spuren,
+   Länge, überall Ton, Inhalt und Synchronität). Zum Schluss gibt es eine Ampel.
 
 
 VORAUSSETZUNGEN
@@ -99,11 +104,18 @@ BEDIENUNG
      nutzen" beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
      genommen. Passen die Bilder gar nicht zusammen (z. B. anderer Bildausschnitt),
      schaltet DubSync den Bildabgleich von selbst ab.
-   - Empfangsfehler suchen, dann:
-       übernehmen        Fehler bleibt hörbar, aber zeitlich exakt (fehlende Millisekunden
-                         werden als Stille in der richtigen Länge eingefügt)
-       Referenz einsetzen  die betroffenen Millisekunden kommen aus der Referenz-Spur
-       glätten           kurze Fehler werden weich überblendet
+   - Empfangsfehler suchen: Nach dem Klick auf "Start" fragt DubSync einmal (bei einer
+     Staffel nur einmal für alle Folgen), ob die anzupassende Fassung eine TV-Aufnahme ist.
+     Dazu gibt es eine Einschätzung anhand des Dateinamens (z. B. ".ts" = eher ja,
+     "WEB", "BluRay", "DVD" = eher nein).
+       Ja:   Empfangsfehler werden gesucht und so behandelt:
+         übernehmen        Fehler bleibt zeitlich exakt; fehlende Millisekunden werden mit
+                           Referenz-Ton gefüllt (Stille nur, wenn die Referenz dort auch
+                           still ist)
+         Referenz einsetzen  die betroffene Stelle kommt aus der Referenz-Spur
+         glätten           kurze Fehler werden weich überblendet
+       Nein: Es gibt keine Empfangsfehler. Kleine Versatzsprünge sind Schnittunterschiede:
+             Fehlendes kommt aus der Referenz, Überzähliges wird entfernt.
      Bei TV-Aufnahmen im .ts-Format werden Lücken zusätzlich anhand der Zeitstempel
      erkannt und in der richtigen Länge aufgefüllt.
 
@@ -122,13 +134,59 @@ BEDIENUNG
    anzupassende Folgen). Die Folgen werden über S01E02, 1x02, "Folge 2" usw. im
    Dateinamen zugeordnet und alle in die Warteschlange gestellt.
 
+PRÜFRUNDE UND PRÜFPUNKTE
+------------------------
+Vor dem Schreiben wird alles noch einmal mit Ton und Bild gegengeprüft. Was DubSync nicht
+sicher entscheiden kann, wird ein Prüfpunkt mit Befund und Vorschlag:
+   Filmanfang passt nicht     z. B. Studio-Logo (MGM-Löwe) fehlt oder klingt anders
+   Filmende passt nicht       Ende der anzupassenden Fassung gehört nicht dazu
+   Anzupassende Spur stumm    z. B. Abspann ohne Musik in einer TV-/WEB-Fassung
+   Fehlendes Stück gefunden   eine scheinbar fehlende Szene steht doch in der anzupassenden
+                              Fassung, nur an anderer Stelle
+   Abschnitt passt nicht      Bild (und Ton) passen nicht – evtl. bessere Stelle gefunden
+   Sehr weit entfernt         Zuordnung weit weg von der Umgebung und nicht eindeutig
+   Doppelt verwendet          derselbe Teil würde zweimal eingesetzt
+Ohne Prüf-Fenster gilt der Vorschlag. Außerdem markiert DubSync Übergänge mit hörbarem
+Pegelsprung und meldet Teile der anzupassenden Fassung, die nirgends verwendet werden
+(meist Szenen, die es nur in dieser Fassung gibt).
+
 PRÜF-FENSTER (Vor dem Schreiben prüfen)
 ---------------------------------------
-Nach der Analyse erscheint eine Liste aller Übergänge mit Hinweisen (z. B. "mitten in
-Sprache"). Übergang auswählen → "Anhören" (Doppelklick geht auch). Mit den Knöpfen
-±10/100/500 ms verschieben. Unten stehen die Empfangsfehler – je Fehler wählbar:
-übernehmen oder Referenz einsetzen. Erst mit "Alles in Ordnung" wird geschrieben.
-Für ganze Staffeln kann man das Fenster abschalten.
+Oben steht die Ampel. Sind die Fassungen sehr verschieden (anderes Bildformat, sehr viel
+Referenz-Ton, sehr viele Einfügungen), steht dort zusätzlich eine deutliche Warnung.
+- Prüfpunkte: auswählen, Befund lesen, Anfang/Mitte/Ende anhören und entscheiden
+  (z. B. "Englisch-Ton nehmen" oder "Deutsch behalten"). Die Schnittliste wird sofort
+  angepasst.
+- Übergänge: auswählen → "Anhören" (Doppelklick geht auch), mit ±10/100/500 ms
+  verschieben. Hinweise wie "mitten in Sprache" oder "Pegelsprung" sind markiert.
+- Standbilder: Zu jedem Prüfpunkt und Übergang zeigt DubSync rechts ein Bild der Referenz
+  und der anzupassenden Fassung an derselben Stelle. So sieht man sofort, ob dort dieselbe
+  Szene läuft.
+- Unten stehen die Empfangsfehler (bzw. Schnittunterschiede) – je Fehler wählbar.
+Erst mit "Alles in Ordnung" wird geschrieben. Für ganze Staffeln kann man das Fenster
+abschalten.
+
+AMPEL
+-----
+   GRÜN  alles eindeutig zugeordnet
+   GELB  einige Stellen bitte anhören (Prüfpunkte, Übergänge mitten in Sprache,
+         Pegelsprünge, Empfangsfehler …)
+   ROT   bitte genau prüfen: Fassungen sehr verschieden, ungewöhnlich viel Referenz-Ton
+         oder die Kontrolle der fertigen Datei hat ein Problem gefunden
+Die Ampel steht im Prüf-Fenster, im Protokoll, im Bericht und in der Warteschlange.
+
+KONTROLLE DER FERTIGEN DATEI
+----------------------------
+Nach dem Schreiben liest DubSync die fertige Datei noch einmal ein und prüft:
+- Sind alle Spuren da und keine überflüssigen (z. B. Coverbilder als Videospur)?
+- Ist genau eine Tonspur als Standard markiert?
+- Ist die neue Tonspur genau so lang wie der Film und überall hörbar?
+- Stimmen Inhalt und Synchronität an Stichproben?
+- Sind die Zeitstempel der neuen Tonspur(en) lückenlos, beginnen sie zur richtigen Zeit
+  und enden sie mit dem Film? Wenn nicht, fügt DubSync die MKV automatisch neu zusammen
+  (der Ton selbst bleibt unverändert) und prüft noch einmal. Dafür muss kurz noch einmal
+  so viel Platz frei sein, wie die MKV groß ist.
+Das Ergebnis steht im Protokoll und im Bericht.
 
 PROJEKTE
 --------
@@ -201,7 +259,7 @@ KOMMANDOZEILE (ohne Fenster)
    .venv\Scripts\python.exe -m dubsync --en film.mkv --de deutsch.ac3 --out Zielordner
         --format "AC3 (Dolby Digital)" [--ref-lang en --adj-lang de] [--err-mode keep]
         [--subs-auto de,fr] [--extra-tracks 1] [--project Name.dubsync.json]
-        [--no-video] [--no-video-hw] [--debug]
+        [--no-video] [--no-video-hw] [--not-tv] [--debug]
 
 
 PROJEKTSEITE, UPDATES, FEHLER MELDEN

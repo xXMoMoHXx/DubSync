@@ -31,6 +31,7 @@ def write(path, d):
     SR = d["sr"]
     prev = {i: os.path.relpath(f, os.path.dirname(path)).replace("\\", "/") for i, f in d["previews"]}
     rows = []
+    chk = {c["id"]: c for c in res.get("checks", [])}
     for i, s in enumerate(segs):
         ln = (s["n1"] - s["n0"]) / SR
         if s["src"] == "de":
@@ -40,7 +41,13 @@ def write(path, d):
             if p.get("d_spread_ms") is not None:
                 detail += f" (Streuung {p['d_spread_ms']:.2f} ms, {p['n_anchor']} Messpunkte)"
             if s.get("vmatch") is not None:
-                detail += f"<br>Bild: {s['vmatch'] * 100:.0f} % Übereinstimmung"
+                detail += f"<br>Bild: {max(0.0, s['vmatch']) * 100:.0f} % Übereinstimmung"
+            if s.get("check"):
+                c = chk.get(s["check"])
+                if c:
+                    detail += f"<br>Prüfpunkt {c['id']}: {html.escape(c['title'])}"
+            if s.get("level_jump") is not None:
+                detail += f"<br><b>Pegelsprung {s['level_jump']:+.0f} dB am Anfang – bitte anhören</b>"
             if p.get("cut_video_ms") is not None:
                 detail += f"<br>Ende per Bild auf den Kameraschnitt gelegt ({p['cut_video_ms']:+.0f} ms)"
             gain = ""
@@ -51,8 +58,16 @@ def write(path, d):
         else:
             src = f"<b>{d['rn']}</b>"
             detail = f"Brücke über Schnitt ({d['an']})" if s.get("bridge") else "eingefügt"
+            if s.get("check"):
+                c = chk.get(s["check"])
+                if c:
+                    detail = f"Prüfpunkt {c['id']}: {html.escape(c['title'])}"
             if s.get("glitch"):
-                detail = f"Empfangsfehler ({ERR_NAMES.get(s['err']['type'], '')}, {s['err']['ms']:.0f} ms) ersetzt"
+                if s["err"].get("edit"):
+                    detail = f"kleiner Schnittunterschied ({s['err']['ms']:.0f} ms) – Fehlendes aus {d['rn']}"
+                else:
+                    detail = (f"Empfangsfehler ({ERR_NAMES.get(s['err']['type'], '')}, {s['err']['ms']:.0f} ms): "
+                              f"{html.escape(s['err'].get('action', 'ersetzt'))}")
             for lab, k in (("Anfang", "moved_in"), ("Ende", "moved_out")):
                 m = s.get(k)
                 if m:
@@ -79,6 +94,40 @@ def write(path, d):
         for n, e in enumerate(errs, 1))
     err_html = (f"<table><tr><th>#</th><th>Art</th><th>Zeit</th><th>Länge</th><th>Behandlung</th></tr>"
                 f"{err_rows}</table>") if errs else "<p>Keine gefunden.</p>"
+    edit = bool(res.get("edit_mode"))
+    err_head = ("Kleine Schnittunterschiede (keine TV-Aufnahme)" if edit else "Empfangsfehler in der angepassten Spur")
+    err_expl = ("Versatzsprünge innerhalb eines Abschnitts. Da es keine TV-Aufnahme ist, gelten sie als kleine "
+                "Schnittunterschiede: Fehlendes kommt aus der Referenz, Überzähliges wird entfernt – nie Stille."
+                if edit else
+                "Zeitverlust = in der Aufnahme fehlen Millisekunden (Spur wird kürzer) · Zusatzdaten = doppelte/"
+                "zusätzliche Daten · Aussetzer = Ton bricht kurz ein · Knackser = kurzes Störgeräusch. Fehlende "
+                "Millisekunden werden nie einfach stumm gelassen, außer die Referenz ist dort selbst still.")
+    col, why = res.get("ampel") or ("–", "")
+    colors = {"grün": "#1a7f37", "gelb": "#bf8700", "rot": "#cf222e"}
+    ampel_html = (f"<div style='border-left:10px solid {colors.get(col, '#888')};padding:8px 14px;"
+                  f"background:#f6f8fa;margin:1em 0'><b style='color:{colors.get(col, '#888')};font-size:1.2em'>"
+                  f"Ergebnis: {html.escape(col.upper())}</b><br>{html.escape(why)}</div>")
+    names_opt = {}
+    ck_rows = ""
+    for c in res.get("checks", []):
+        names_opt = {o["key"]: o["label"] for o in c["opts"]}
+        chosen = names_opt.get(c["choice"], c["choice"])
+        dflt = "" if c["choice"] == c["default"] else f" (Vorschlag war: {html.escape(names_opt.get(c['default'], ''))})"
+        ck_rows += (f"<tr><td>{c['id']}</td><td>{html.escape(c['title'])}</td><td>{fmt_time(c['a'])}</td>"
+                    f"<td>{fmt_time(c['b'])}</td><td>{html.escape(c['detail'])}</td>"
+                    f"<td><b>{html.escape(chosen)}</b>{dflt}</td></tr>")
+    ck_html = (f"<table><tr><th>#</th><th>Art</th><th>von</th><th>bis</th><th>Befund</th><th>Entscheidung</th></tr>"
+               f"{ck_rows}</table>") if ck_rows else "<p>Keine – alles eindeutig.</p>"
+    fc = res.get("final_check")
+    if fc:
+        fc_html = "<ul>" + "".join(f"<li class='ok'>✓ {html.escape(x)}</li>" for x in fc["lines"]) + \
+            "".join(f"<li class='low'>✗ {html.escape(x)}</li>" for x in fc["problems"]) + "</ul>"
+    else:
+        fc_html = "<p>Nicht durchgeführt.</p>"
+    un = res.get("unused_de") or []
+    rr = float(res["ratio"])
+    un_html = ("<p>" + ", ".join(f"{fmt_time(a / rr)}–{fmt_time(b / rr)}" for a, b in un) + "</p>") if un else \
+        "<p>Keine (alle längeren Teile wurden verwendet).</p>"
     doc = f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 <title>DubSync by MoMoH – Bericht – {html.escape(os.path.basename(d['out']))}</title>
 <style>
@@ -102,10 +151,17 @@ dt{{font-weight:bold}} audio{{height:28px;width:260px}}
 <dt>Forced-Untertitel</dt><dd>{d['n_forced']} Zeilen</dd>
 <dt>Dauer der Verarbeitung</dt><dd>{d['secs'] / 60:.1f} min</dd>
 </dl>
-<h2>Empfangsfehler in der angepassten Spur</h2>
-<p>Zeitverlust = in der Aufnahme fehlen Millisekunden (Spur wird kürzer) · Zusatzdaten = doppelte/
-zusätzliche Daten · Aussetzer = Ton bricht kurz ein · Knackser = kurzes Störgeräusch.</p>
+{ampel_html}
+<h2>Prüfpunkte</h2>
+<p>Stellen, die DubSync nicht eindeutig entscheiden konnte, mit Befund und Entscheidung.</p>
+{ck_html}
+<h2>Kontrolle der fertigen Datei</h2>
+{fc_html}
+<h2>{err_head}</h2>
+<p>{err_expl}</p>
 {err_html}
+<h2>Nicht verwendete Teile der angepassten Fassung ({d['an']}, Zeit dieser Fassung, ab 5 s)</h2>
+{un_html}
 <h2>Hinweise</h2><ul>{warns}</ul>
 <h2>Schnittliste</h2>
 <p>Zeiten beziehen sich auf die Referenz-Spur (= neue Spur). Die Hörproben gehen von 5 s vor bis 5 s nach dem
