@@ -89,9 +89,16 @@ def _movavg(a, w):
 
 
 def coarse_feat(F):
-    G = F.reshape(len(F), 8, 3).mean(2).T
+    return norm_rows(F.reshape(len(F), 8, 3).mean(2).T)
+
+
+def norm_rows(G):
+    """Zeitreihen (B, n): Hochpass (1 s), auf Streuung 1 normiert, Ausreißer begrenzt."""
+    G = G.astype(np.float32)
     hp = G - _movavg(G, 101)
-    hp /= hp.std(axis=1, keepdims=True) + 1e-6
+    sd = hp.std(axis=1, keepdims=True)
+    hp /= sd + 1e-6
+    hp[(sd[:, 0] < 1e-4)] = 0
     return np.clip(hp, -4, 4).astype(np.float32)
 
 
@@ -372,7 +379,7 @@ def _sim(FE, FG, x0, x1, d):
     return (c[k:] - c[:-k]) / k
 
 
-def find_cut(FE, FG, A, B, tau=0.15, L0=None):
+def find_cut(FE, FG, A, B, tau=0.15, L0=None, vsim=None):
     """Schnittstellen zwischen Lauf A und B.
     Ergebnis (c1, c2) in Frames: bis c1 Deutsch mit Versatz A.d, ab c2 Deutsch mit Versatz B.d,
     dazwischen englischer Ton. L0 = Mindestlänge der Lücke (None = aus den Versätzen)."""
@@ -387,8 +394,20 @@ def find_cut(FE, FG, A, B, tau=0.15, L0=None):
         z1 += extra
     z0 = max(0, z0)
     z1 = min(FE.shape[1], z1)
-    sA = _sim(FE, FG, z0, z1, dA) - tau
-    sB = _sim(FE, FG, z0, z1, dB) - tau
+    sA = _sim(FE, FG, z0, z1, dA)
+    sB = _sim(FE, FG, z0, z1, dB)
+    if vsim is not None:      # Bildabgleich mitverwenden (vor allem bei Dialogen ohne Musik)
+        for arr, d in ((sA, dA), (sB, dB)):
+            v = vsim(z0, z1, d)
+            ok = np.isfinite(v)
+            if ok.mean() > 0.5:
+                k = 31
+                vv = np.where(ok, v, 0.0)
+                c = np.cumsum(np.pad(vv, (k // 2 + 1, k // 2), mode="edge"))
+                vv = (c[k:] - c[:-k]) / k
+                arr[ok] = 0.5 * arr[ok] + 0.5 * vv[ok]
+    sA -= tau
+    sB -= tau
     n = z1 - z0
     pre = np.concatenate([[0.0], np.cumsum(sA)])            # pre[c] = Summe x<c
     suf = np.concatenate([np.cumsum(sB[::-1])[::-1], [0.0]])  # suf[c] = Summe x>=c

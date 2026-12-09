@@ -11,7 +11,7 @@ from fractions import Fraction
 import numpy as np
 
 from . import analysis as A
-from . import ff, output as O, report, speech as SP, translate as TR
+from . import ff, output as O, report, speech as SP, translate as TR, video as VID
 from .loudness import integrated_loudness
 
 
@@ -30,6 +30,8 @@ class Job:
     extra_gain_db: float = 0.0
     tempo_auto: bool = True
     allow_reorder: bool = True   # umgestellte Szenen erkennen (Suche im ganzen Film)
+    video_match: bool = True     # Bildabgleich zusätzlich nutzen (wenn beide Dateien ein Video haben)
+    video_hw: bool = True        # Grafikkarte beim Dekodieren der Videos nutzen
     detect_errors: bool = True   # Empfangsfehler in der anzupassenden Spur suchen
     err_mode: str = "keep"       # keep (übernehmen) | bridge (Referenz einsetzen) | smooth (glätten)
     ts_gapfill: bool = True      # MPEG-TS: Lücken laut Zeitstempel auffüllen
@@ -111,6 +113,7 @@ STEP_NAMES = {
     "probe": "Dateien prüfen",
     "en": "Englische Spur einlesen",
     "de": "Deutsche Spur einlesen (Tempo prüfen)",
+    "vid": "Bild-Fingerabdrücke erstellen",
     "offs": "Fehlende Szenen suchen",
     "fine": "Feinabgleich auf die Millisekunde",
     "errs": "Empfangsfehler suchen",
@@ -120,7 +123,7 @@ STEP_NAMES = {
     "mux": "MKV erstellen",
     "review": "Kontrolle vor dem Schreiben",
 }
-STEP_WEIGHTS = {"review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
+STEP_WEIGHTS = {"vid": 14, "review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
                 "build": 38, "mux": 5}
 
 
@@ -206,8 +209,74 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
         if r != 1:
             CG, FGf, G_dur = load_de(r, T.part(0.55, 1, "Spur wird mit Tempokorrektur neu gelesen"))
             maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
+    vE = vG = None
+    CEu, CGu = CE, CG
+    if getattr(job, "_vid_ok", False):
+        try:
+            if getattr(job, "_vfp", None) is None:
+                T.begin("vid", "Beide Videos werden gelesen")
+                import threading
+                got, pr = {}, [0.0, 0.0]
+                Pv = T.part(0, 1, "Beide Videos werden gelesen")
+
+                def rd(i, path, info):
+                    def pg(x):
+                        pr[i] = x
+                        Pv(min(pr))
+                    try:
+                        got[i] = VID.fingerprints(path, info, pg, job.video_hw)
+                    except BaseException as e_:
+                        got[i] = e_
+                ths = [threading.Thread(target=rd, args=(0, job._vref_path, job._vref_info), daemon=True),
+                       threading.Thread(target=rd, args=(1, job.de_path, job._de_info), daemon=True)]
+                for th in ths:
+                    th.start()
+                for th in ths:
+                    th.join()
+                for i in (0, 1):
+                    if isinstance(got[i], BaseException):
+                        raise got[i]
+                fpE, fpG = got[0], got[1]
+                job._vfp = (fpE, fpG)
+            fpE, fpG = job._vfp
+
+            def build_video(r_):
+                vE_ = VID.VideoTrack(fpE, job._ea_off, 1)
+                vG_ = VID.VideoTrack(fpG, job._da_off, r_)
+                CEu_ = np.vstack([CE, A.norm_rows(vE_.coarse(CE.shape[1], A.FPS, A.FRAME_T0))])
+                CGu_ = np.vstack([CG, A.norm_rows(vG_.coarse(CG.shape[1], A.FPS, A.FRAME_T0))])
+                return vE_, vG_, CEu_, CGu_
+            vE, vG, CEu, CGu = build_video(r)
+            log(f"Bildabgleich aktiv: {len(vE.cuts)} / {len(vG.cuts)} Kameraschnitte erkannt.")
+        except ff.Cancelled:
+            raise
+        except Exception as e:
+            log(f"Hinweis: Bildabgleich nicht möglich ({e}) – es wird nur der Ton verglichen.")
+            vE = vG = None
+            CEu, CGu = CE, CG
     T.begin("offs", "Versatzkurve wird berechnet")
-    chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0, 0.75), job.allow_reorder)
+    chunks = A.coarse_offsets(CEu, CGu, maxshift, T.part(0, 0.75), job.allow_reorder)
+    if vE is not None:
+        # Plausibel? Passen die Bilder an den gefundenen Stellen zusammen? Sonst nur Ton verwenden
+        # (z. B. völlig anderer Bildausschnitt, anderes Video in der Datei).
+        tt, dd = [], []
+        for e, d, c in chunks:
+            if d is not None and c > 0.5:
+                t0 = e / A.FPS + 5.0
+                tt.append(t0)
+                dd.append(d / A.FPS)
+        med = None
+        if len(tt) >= 5:
+            sv = vE.sim(vG, np.array(tt), np.array(tt) + np.array(dd))
+            sv = sv[np.isfinite(sv)]
+            med = float(np.median(sv)) if len(sv) >= 5 else None
+        ff.dbg(f"[Bild] Übereinstimmung an den Ton-Treffern: {med}")
+        if med is not None and med < 0.3:
+            log("Hinweis: Die Bilder der beiden Dateien passen kaum zusammen (anderer Bildausschnitt?) – "
+                "Bildabgleich wird nicht verwendet.")
+            vE = vG = None
+            CEu, CGu = CE, CG
+            chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0.5, 0.75), job.allow_reorder)
     if job.tempo_auto:
         drift, npairs = A.estimate_drift(chunks)
         ff.dbg(f"[Tempo] Drift aus Versatzkurve: {drift * 1e6:+.1f} ppm ({npairs} Paare)")
@@ -216,7 +285,10 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
             tname = f"{tname}, nachjustiert"
             log(f"Tempo nachjustiert: Faktor {float(r):.6f} (Drift {drift * 1e6:+.0f} ppm)")
             CG, FGf, G_dur = load_de(r, T.part(0.75, 0.85, "Tempo nachjustiert – neu lesen"))
-            chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0.85, 0.97, "Versatzkurve wird neu berechnet"),
+            CEu, CGu = CE, CG
+            if vE is not None:
+                vE, vG, CEu, CGu = build_video(r)
+            chunks = A.coarse_offsets(CEu, CGu, maxshift, T.part(0.85, 0.97, "Versatzkurve wird neu berechnet"),
                                       job.allow_reorder)
     runs = A.build_runs(chunks, job.allow_reorder)
     if not runs:
@@ -226,6 +298,10 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
     good = sum(1 for c in chunks if c[1] is not None and c[2] >= A.THR)
     log(f"{good} von {len(chunks)} Abschnitten zugeordnet, {len(runs)} zusammenhängende Bereiche.")
 
+    def _vsim(x0, x1, d):
+        tE = np.arange(x0, x1) / A.FPS + A.FRAME_T0
+        return vE.sim(vG, tE, tE + d / A.FPS)
+    vsim = _vsim if vE is not None else None
     plan = []
     for R in runs:
         plan.append(dict(start=None, end=None, d=R.d / A.FPS, chunks=R.chunks, cut_in=None,
@@ -240,7 +316,7 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
         jump = L0 > gap + 2 * A.CHUNK
         if jump:
             L0 = 0
-        c1, c2, conf = A.find_cut(FEf, FGf, RA, RB, L0=L0)
+        c1, c2, conf = A.find_cut(FEf, FGf, RA, RB, L0=L0, vsim=vsim)
         pure = abs((c2 - c1) - L0) <= 50   # reine Einfügung bzw. reine Entfernung / Sprung
         kind = "jump" if jump else ("insert" if L0 > 0 else "remove") if pure else "replace"
         ff.dbg(f"[Schnitt] Bereich {k}→{k + 1}: Art {kind}, Versatz {RA.d / A.FPS:+.2f} → {RB.d / A.FPS:+.2f} s")
@@ -261,7 +337,7 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
         p["bid_out"] = i        # Kennung der Grenze nach diesem Bereich
     valid = sum(1 for c in chunks if c[1] is not None or c[2] > 0) or 1
     return dict(plan=plan, ratio=r, tempo_name=tname, E_dur=E_dur, G_dur=G_dur, chunks=chunks,
-                match_frac=good / valid,
+                match_frac=good / valid, vE=vE, vG=vG,
                 FE16=FE16, FG16=feats.get("FG16"))
 
 
@@ -470,17 +546,18 @@ def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=
             if off < 0 or off + n > len(data):
                 break
             sig[role] = data[off:off + n]
-        if len(sig) < 3:
-            continue
-        pos, strength = A.refine_cut(sig["x"], sig["a"], sig["b"], SR,
-                                     use_side=ea["channels"] >= 6 and da["channels"] >= 6)
-        if strength <= 0:
-            continue
-        shift = pos / SR - CW
-        ff.dbg(f"[Fein] Schnitt {k}: um {shift * 1000:+.1f} ms korrigiert (Stärke {strength:.1f})")
-        Ap["end"] = Ap["end"] + shift
-        Ap["cut_refined_ms"] = shift * 1000
-        Bp["start"] = Ap["end"] + (max(0.0, dfA - dfB) if L > 0 else 0.0)
+        strength = 0.0
+        if len(sig) == 3:
+            pos, strength = A.refine_cut(sig["x"], sig["a"], sig["b"], SR,
+                                         use_side=ea["channels"] >= 6 and da["channels"] >= 6)
+            if strength > 0:
+                shift = pos / SR - CW
+                ff.dbg(f"[Fein] Schnitt {k}: um {shift * 1000:+.1f} ms korrigiert (Stärke {strength:.1f})")
+                Ap["end"] = Ap["end"] + shift
+                Ap["cut_refined_ms"] = shift * 1000
+                Bp["start"] = Ap["end"] + (max(0.0, dfA - dfB) if L > 0 else 0.0)
+        Ap["cut_strength"] = float(strength)
+        _video_cut(res, k, Ap, Bp, L, dfA, dfB, strength)
     # Drift (Tempo minimal falsch?) – aus aufeinanderfolgenden Messpunkten, Versatzsprünge ausgenommen
     slope = 0.0
     num = den = 0.0
@@ -499,6 +576,60 @@ def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=
             ff.dbg(f"[Lautheit] {k_[1]} {k_[2]}: Englisch {v_} LUFS, Deutsch {store['de'].get(k_)} LUFS")
     res["loud"] = {k: (store["en"].get(k), store["de"].get(k)) for k in store["en"] if k[0] == "ld"}
     return slope
+
+
+def _video_cut(res, k, Ap, Bp, L, dfA, dfB, strength):
+    """Schnittstelle mit dem Bild prüfen und ggf. auf den Kameraschnitt legen."""
+    vE, vG = res.get("vE"), res.get("vG")
+    if vE is None:
+        return
+    Ta = Ap["end"]
+    try:
+        r_ = VID.locate_cut(vE, vG, Ta, dfA, dfB, L if L > 0 else 0.0)
+    except Exception as e:
+        ff.dbg(f"[Bild] Schnitt {k}: Bildprüfung nicht möglich ({e})")
+        return
+    if r_ is None:
+        ff.dbg(f"[Bild] Schnitt {k}: im Bild nicht eindeutig")
+        return
+    Tv, clarity, snapped = r_
+    dist = Tv - Ta
+    ff.dbg(f"[Bild] Schnitt {k}: Ton {Ta:.3f} s, Bild {Tv:.3f} s ({dist * 1000:+.0f} ms), Deutlichkeit {clarity:.2f}"
+           + (", auf Kameraschnitt" if snapped else ""))
+    Ap["video_clarity"] = clarity
+    # Ton ist auf die ms genau, wenn er deutlich ist und zum Bild passt (±2,5 Bilder)
+    if abs(dist) <= 0.1 and strength > 0:
+        Ap["video_ok"] = True
+        return
+    if clarity < 0.25 or (not snapped and clarity < 0.4):
+        return
+    Ap["end"] = Tv
+    Ap["cut_video_ms"] = dist * 1000
+    Ap["video_ok"] = True
+    Bp["start"] = Tv + (max(0.0, dfA - dfB) if L > 0 else 0.0)
+
+
+def _video_verify(res, segs, warns, log):
+    """Schlusskontrolle per Bild: zeigt jeder übernommene Abschnitt dasselbe Bild wie die Referenz?"""
+    vE, vG = res.get("vE"), res.get("vG")
+    if vE is None:
+        return
+    n_bad = 0
+    for s_ in segs:
+        if s_["src"] != "de" or s_.get("glitch"):
+            continue
+        m = VID.verify_segment(vE, vG, s_["a"], s_["b"], s_["d"])
+        s_["vmatch"] = m
+        if m is not None and m < 0.4:
+            s_["video_bad"] = True
+            n_bad += 1
+            warns.append(f"Bildkontrolle: {ff.fmt_time(s_['a'])}–{ff.fmt_time(s_['b'])} zeigt im Bild nicht "
+                         f"dasselbe wie die Referenz (Übereinstimmung {m * 100:.0f} %) – bitte prüfen.")
+        ff.dbg(f"[Bild] Kontrolle {s_['a']:.2f}–{s_['b']:.2f} s: Übereinstimmung {m}")
+    if n_bad:
+        log(f"Bildkontrolle: {n_bad} Abschnitt(e) auffällig – siehe Bericht.")
+    else:
+        log("Bildkontrolle: alle übernommenen Abschnitte passen auch im Bild.")
 
 
 # ---------------------------------------------------------------------------
@@ -1528,7 +1659,8 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         keys = ["probe"] + (["subs"] if want_subs else []) + (["review"] if want_review else []) + \
             ["build"] + (["mux"] if job.mux_mkv else [])
     else:
-        keys = ["probe", "en", "de", "offs", "fine"] + (["errs"] if job.detect_errors else []) + \
+        keys = ["probe", "en", "de"] + (["vid"] if job.video_match else []) + ["offs", "fine"] + \
+            (["errs"] if job.detect_errors else []) + \
             (["speech"] if want_speech else []) + (["subs"] if want_subs else []) + \
             (["review"] if want_review else []) + ["build"] + (["mux"] if job.mux_mkv else [])
     T = Tracker(progress, keys, {"en": f"Referenz-Spur ({RN(job)}) einlesen",
@@ -1551,6 +1683,17 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         if job._en_ts or job._de_ts:
             log("TV-Aufnahme (MPEG-TS) erkannt: Lücken im Datenstrom werden anhand der Zeitstempel "
                 "in der richtigen Länge aufgefüllt.")
+    job._vid_ok = False
+    job._vfp = None
+    if job.video_match and not from_project:
+        vref_info = en_info if en_info["video"] else (ff.probe(job.video_path) if job.video_path else None)
+        if vref_info and vref_info["video"] and de_info["video"]:
+            job._vid_ok = True
+            job._vref_path, job._vref_info, job._de_info = vref_info["path"], vref_info, de_info
+            job._ea_off = ea["start_time"] - en_info["start_time"] if vref_info is en_info else 0.0
+            job._da_off = da["start_time"] - de_info["start_time"]
+        else:
+            log("Bildabgleich nicht möglich (eine der Dateien hat kein Video) – es wird nur der Ton verglichen.")
     log(f"Referenz ({RN(job)}): {ff.describe_audio(ea)}")
     log(f"Anzupassen ({AN(job)}): {ff.describe_audio(da)}")
     for x in extra:
@@ -1607,6 +1750,7 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         if want_speech:
             segs = _speech_transitions(job, res, segs, log, T, warns)
         segs = _finalize(segs, res, SR, job.xfade_ms, job.extra_gain_db, job.loudness)
+        _video_verify(res, segs, warns, log)
 
     def ins_list():
         return [s_ for s_ in segs if s_["src"] == "en" and not s_.get("glitch")]

@@ -140,7 +140,9 @@ class ReviewDialog(tk.Toplevel):
         for i in range(1, len(self.segs)):
             mv = (self.segs[i]["a"] - self.segs[i].get("orig_a", self.segs[i]["a"])) * 1000
             hint = self._hint(i)
-            tag = ("warn",) if "mitten in Sprache" in hint or "Empfangsfehler" in hint else ()
+            if self.segs[i].get("video_bad") or self.segs[i - 1].get("video_bad"):
+                hint = ("Bild passt nicht zur Referenz – bitte prüfen; " + hint).rstrip("; ")
+            tag = ("warn",) if "mitten in Sprache" in hint or "Empfangsfehler" in hint or "Bild passt" in hint else ()
             self.tree.insert("", "end", iid=str(i), values=(i, ff.fmt_time(self.segs[i]["a"]), self._kind(i), hint,
                                                             f"{mv:+.0f} ms" if abs(mv) >= 0.5 else ""), tags=tag)
         self.etree.delete(*self.etree.get_children())

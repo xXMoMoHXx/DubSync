@@ -58,6 +58,100 @@ def _enc(arr, ch, path, args):
     p.wait()
 
 
+def _video_film(tmp):
+    """60-s-Film mit Bild: Dialogszene 15–45 s ohne Musik, im Deutschen fehlen 25,0–28,4 s (Kameraschnitte).
+    Referenz: NTSC (23,976 fps, 3:2-Pulldown). Anzupassen: PAL (25 fps, 4,2 % schneller), kleiner, mit
+    schwarzen Balken und Senderlogo."""
+    rng = np.random.default_rng(5)
+    dur, dlg, cut = 60.0, (15.0, 45.0), (25.0, 28.4)
+    b = {0.0, dur, dlg[0], dlg[1], cut[0], cut[1]}
+    t = 0.0
+    while t < dur - 3:
+        t += rng.uniform(2.0, 5.0)
+        b.add(round(t, 2))
+    b = sorted(b)
+    b = [x for i, x in enumerate(b) if i == 0 or x - b[i - 1] > 0.8]
+    shots = []
+    for i in range(len(b) - 1):
+        alt = 1000 + sum(1 for s in shots if s[2] >= 1000) % 2
+        shots.append((b[i], b[i + 1], alt if dlg[0] <= b[i] < dlg[1] else i))
+    yy, xx = np.mgrid[0:90, 0:160].astype(np.float32)
+
+    def frame(tc):
+        a, _, setup = next((s for s in shots if s[0] <= tc < s[1]), shots[-1])
+        r = np.random.default_rng(setup)
+        img = np.full((90, 160), r.uniform(80, 170), np.float32)
+        for _ in range(4):
+            fx, fy, ph = r.uniform(0.02, 0.12), r.uniform(0.02, 0.12), r.uniform(0, 6.3)
+            v, amp = r.uniform(-1, 1) * (0.2 if setup >= 1000 else 1.5), r.uniform(20, 50)
+            img += amp * np.sin(fx * xx + fy * yy + ph + v * (tc - a))
+        if setup >= 1000:
+            img[50:60, 75:85] += 25 * np.sin(tc * 9)
+        g = np.clip(img, 0, 255).astype(np.uint8)
+        return np.stack([g, g, 255 - g], 2)
+    n = int(dur * SR)
+    me = np.zeros((n, 2), np.float32)
+    t = 0.0
+    while t < dur:
+        d = rng.uniform(1.5, 4)
+        a_, b_ = int(t * SR), min(n, int((t + d) * SR))
+        tt = np.arange(b_ - a_) / SR
+        if not (dlg[0] - 0.5 < t < dlg[1]):
+            ch = sum(np.sin(2 * np.pi * f * tt) for f in rng.choice([110, 147, 165, 196, 220, 262, 330], 3))
+            me[a_:b_] += (0.08 * ch * np.exp(-tt))[:, None]
+        t += d
+
+    def dialog(seed, own):
+        r, tim, o = np.random.default_rng(seed), np.random.default_rng(9), np.random.default_rng(seed + 1)
+        d = np.zeros(n, np.float32)
+        t = 1.0
+        while t < dur - 2:
+            ln, gap = tim.uniform(0.15, 0.5), tim.uniform(0.1, 1.2)
+            if own and dlg[0] <= t < dlg[1]:
+                ln, gap = o.uniform(0.15, 0.5), o.uniform(0.1, 1.2)
+            m = int(ln * SR)
+            tt = np.arange(m) / SR
+            f0 = r.uniform(100, 230)
+            d[int(t * SR):int(t * SR) + m] += 0.2 * sum(np.sin(2 * np.pi * f0 * k * tt) / k for k in range(1, 6)) * \
+                np.minimum(1, np.minimum(tt / 0.02, (ln - tt) / 0.05))
+            t += ln + gap
+        return d
+    i0, i1 = int(dlg[0] * SR), int(dlg[1] * SR)
+    en = me + dialog(1, False)[:, None]
+    de = me + dialog(2, True)[:, None]
+    en[i0:i1] += rng.standard_normal((i1 - i0, 2)).astype(np.float32) * 0.003
+    de[i0:i1] += rng.standard_normal((i1 - i0, 2)).astype(np.float32) * 0.003
+    de = np.concatenate([np.zeros((int(0.2 * SR), 2), np.float32), de[:int(cut[0] * SR)], de[int(cut[1] * SR):]])
+    _enc(en, 2, os.path.join(tmp, "v_en.ac3"), ["-c:a", "ac3", "-b:a", "192k"])
+    _enc(de * 0.7, 2, os.path.join(tmp, "v_de.ac3"),
+         ["-af", "aresample=48000,asetrate=50050,aresample=48000", "-c:a", "ac3", "-b:a", "192k"])
+
+    def video(path, rate, n_frames, tfun, vf, audio):
+        p = subprocess.Popen([ff.FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "160x90",
+                              "-r", rate, "-i", "pipe:0", "-i", audio, "-map", "0:v", "-map", "1:a", "-vf", vf,
+                              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
+                              "-c:a", "copy", path], stdin=subprocess.PIPE, **ff._POPEN_KW)
+        for k in range(n_frames):
+            tc = tfun(k)
+            p.stdin.write((frame(tc) if tc is not None else np.zeros((90, 160, 3), np.uint8)).tobytes())
+        p.stdin.close()
+        p.wait()
+    fn = 24000 / 1001
+    video(os.path.join(tmp, "v_en.mkv"), "24000/1001", int(dur * fn), lambda k: k / fn,
+          "telecine=pattern=23", os.path.join(tmp, "v_en.ac3"))
+    sp, de_dur = 25 / fn, len(de) / SR
+
+    def de_t(k):
+        tc = k / 25 * sp - 0.2
+        if tc < 0:
+            return None
+        return tc if tc < cut[0] else tc + (cut[1] - cut[0])
+    video(os.path.join(tmp, "v_de.mkv"), "25", int(de_dur / sp * 25), de_t,
+          "scale=144:60,pad=144:80:0:10:black,drawbox=x=120:y=12:w=18:h=8:color=white@0.9:t=fill",
+          os.path.join(tmp, "v_de.ac3"))
+    return cut
+
+
 def run(log, progress=None, debug=None):
     """Gibt (bestanden, [Zeilen]) zurück."""
     ff.check_tools()
@@ -132,6 +226,24 @@ def run(log, progress=None, debug=None):
         good = worst < 0.1
         ok &= good
         lines.append(f"{'✓' if good else '✗'} Synchron auf {worst:.3f} ms (Ziel: unter 0,1 ms)")
+        # 6) Bildabgleich: NTSC-Referenz gegen PAL-Fassung mit Balken und Logo, Schnitt in einer Dialogszene
+        log("Selbsttest: Testfilm mit Bild wird erzeugt (60 s) …")
+        cut = _video_film(tmp)
+        if progress:
+            progress(0.92)
+        job = Job(en_path=os.path.join(tmp, "v_en.mkv"), en_track=0, de_path=os.path.join(tmp, "v_de.mkv"),
+                  de_track=0, out_dir=os.path.join(tmp, "out_v"), fmt="FLAC (verlustfrei, empfohlen)",
+                  speech_cuts=False, subs_mode="none", review=False, previews=False, save_project=False,
+                  mux_mkv=False, detect_errors=False)
+        r = run_job(job, lambda m: None, lambda d: progress and progress(0.92 + 0.08 * d["overall"]), debug=debug)
+        ins = [s for s in r["segments"] if s["src"] == "en"]
+        hit = any(abs(s["a"] - cut[0]) < 0.1 and abs(s["b"] - cut[1]) < 0.1 for s in ins)   # ±2,5 Bilder
+        pal = abs(float(r["res"]["ratio"]) - 25 * 1001 / 24000) < 1e-5
+        good = hit and pal and r["res"].get("vE") is not None
+        ok &= good
+        lines.append(f"{'✓' if good else '✗'} Bildabgleich (NTSC ↔ PAL, Balken, Logo): Schnitt in Dialogszene "
+                     + ("bildgenau gefunden" if hit else "nicht genau gefunden: "
+                        + ", ".join(f"{s['a']:.2f}–{s['b']:.2f} s" for s in ins)))
         lines.append(f"Dauer: {time.time() - t0:.0f} s")
     except Exception as e:
         ok = False

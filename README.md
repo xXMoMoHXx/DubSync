@@ -15,6 +15,8 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 ## Funktionen
 
 - **Fehlende, zusätzliche und umgestellte Szenen** werden erkannt – auch Werbeblöcke in TV-Aufnahmen
+- **Bildabgleich** *(neu in 1.8)*: Haben beide Dateien ein Video, vergleicht DubSync auch das Bild – Schnitte werden so auch in langen Dialogszenen ohne Musik gefunden und auf den Kameraschnitt gelegt. Andere Auflösung, schwarze Balken und Senderlogos stören nicht
+- **NTSC und PAL** *(neu in 1.8)*: 3:2-Pulldown, Halbbilder und variable Bildraten werden berücksichtigt – eine PAL-Fassung lässt sich an eine NTSC-Quelle anpassen und umgekehrt
 - **Auf Bruchteile einer Millisekunde synchron**, PAL-Fassungen (4 % schneller) werden ausgeglichen
 - **Empfangsfehler** in TV-Aufnahmen (fehlende Millisekunden, Aussetzer, Knackser): übernehmen, ersetzen oder glätten
 - **Übergänge in Sprechpausen** dank Spracherkennung (Whisper) – kein Umschalten mitten im Wort
@@ -28,10 +30,11 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 - **Projekte:** Analyse speichern und für andere Ausgabeformate wiederverwenden
 - **Grafikkarte:** NVIDIA (CUDA) oder AMD/Intel (Vulkan) für die Spracherkennung
 - **Selbsttest** und **Fehlerbericht** per Klick (ohne persönliche Daten)
+- **Update-Hinweis** mit Liste, was neu ist
 
 ## So funktioniert es
 
-Musik und Geräusche sind in beiden Sprachfassungen fast immer identisch – nur die Stimmen unterscheiden sich. DubSync vergleicht die Spuren daran abschnittsweise, erkennt, wo Szenen fehlen, hinzukommen oder umgestellt sind, misst den Versatz auf Bruchteile einer Millisekunde und setzt die Spur sample-genau neu zusammen. Eine Spracherkennung legt die Übergänge in Sprechpausen.
+Musik und Geräusche sind in beiden Sprachfassungen fast immer identisch – nur die Stimmen unterscheiden sich. DubSync vergleicht die Spuren daran abschnittsweise, erkennt, wo Szenen fehlen, hinzukommen oder umgestellt sind, misst den Versatz auf Bruchteile einer Millisekunde und setzt die Spur sample-genau neu zusammen. Haben beide Dateien ein Video, kommen kleine Bild-Fingerabdrücke dazu: Sie helfen dort, wo der Ton allein nicht eindeutig ist (Dialoge ohne Musik), legen Schnitte auf den Kameraschnitt und prüfen zum Schluss jeden Abschnitt gegen. Eine Spracherkennung legt die Übergänge in Sprechpausen.
 
 ## Installation
 
@@ -55,7 +58,8 @@ Besonders gesucht: Tester mit **AMD-Radeon-Karte** (Vulkan-Spracherkennung).
 
 ## Bekannte Grenzen
 
-- Bei langen Dialogen ohne Hintergrundgeräusche kann ein Übergang etwas ungenauer werden (wird markiert)
+- Ohne Video: bei langen Dialogen ohne Hintergrundgeräusche kann ein Übergang ungenauer werden (wird markiert) – mit Bildabgleich gelöst
+- Fassungen mit völlig anderem Bildausschnitt (4:3 „Open Matte“ gegen 16:9) werden nur über den Ton verglichen
 - Sehr kurze umgestellte Szenen (unter ca. 10 s) werden eventuell nicht erkannt
 - TrueHD, DTS-HD MA und Atmos werden gelesen, aber nicht in diesen Formaten ausgegeben
 

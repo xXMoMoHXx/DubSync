@@ -9,6 +9,8 @@ def _conf(seg, plan):
     if seg["src"] != "de":
         return "", ""
     p = plan[seg["run"]]
+    if seg.get("video_bad"):
+        return "Bild passt nicht – bitte prüfen", "low"
     ncc = p.get("ncc", 0)
     cuts = [c for c in (p.get("cut_in"), p.get("cut_out")) if c is not None]
     cut = min(cuts) if cuts else 1.0
@@ -37,6 +39,10 @@ def write(path, d):
             p = plan[s["run"]]
             if p.get("d_spread_ms") is not None:
                 detail += f" (Streuung {p['d_spread_ms']:.2f} ms, {p['n_anchor']} Messpunkte)"
+            if s.get("vmatch") is not None:
+                detail += f"<br>Bild: {s['vmatch'] * 100:.0f} % Übereinstimmung"
+            if p.get("cut_video_ms") is not None:
+                detail += f"<br>Ende per Bild auf den Kameraschnitt gelegt ({p['cut_video_ms']:+.0f} ms)"
             gain = ""
         elif s["src"] == "sil":
             src = "Stille"

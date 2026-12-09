@@ -1,5 +1,23 @@
 {
-  "version": "1.7.0 Beta",
+  "version": "1.8.0 Beta",
   "url": "https://github.com/xXMoMoHXx/DubSync/releases",
-  "text": "Erste öffentliche Testversion."
+  "date": "2026-12-09",
+  "text": "Neu: Bildabgleich – DubSync vergleicht jetzt auch das Bild beider Dateien und findet so Schnitte auch in langen Dialogszenen ohne Musik. Dazu NTSC/PAL, Letterbox und Senderlogos, Bildkontrolle im Bericht und ein Update-Fenster mit Änderungsliste.",
+  "changes": {
+    "1.8.0 Beta": [
+      "Neu: Bildabgleich. Haben beide Dateien ein Video, vergleicht DubSync zusätzlich kleine Bild-Fingerabdrücke. Fehlende oder umgestellte Szenen werden dadurch auch in langen Dialogszenen ohne Musik sicher gefunden.",
+      "Neu: Schnitte werden auf den Kameraschnitt gelegt, wenn der Ton allein nicht eindeutig ist (bildgenau, danach weiter auf die Millisekunde über den Ton, wo möglich).",
+      "Neu: Bildkontrolle zum Schluss – jeder übernommene Abschnitt wird im Bild gegengeprüft. Auffällige Stellen stehen im Bericht und im Prüffenster.",
+      "Neu: Unterschiedliche Auflösung, schwarze Balken (Letterbox), Senderlogos und Einblendungen in den Ecken stören den Bildabgleich nicht.",
+      "Neu: NTSC wird unterstützt – auch 3:2-Pulldown, Halbbilder (interlaced) und variable Bildraten. Eine deutsche PAL-Fassung lässt sich an eine NTSC-Quelle anpassen und umgekehrt.",
+      "Neu: Beide Videos werden gleichzeitig gelesen, auf Wunsch mit der Grafikkarte (Optionen: „Grafikkarte zum Dekodieren nutzen“).",
+      "Neu: Passen die Bilder gar nicht zusammen (z. B. anderer Bildausschnitt), schaltet DubSync den Bildabgleich automatisch ab und arbeitet nur mit dem Ton.",
+      "Neu: Dieses Update-Fenster mit Änderungsliste, „Später“ und „Diese Version überspringen“.",
+      "Neu: Selbsttest prüft jetzt auch den Bildabgleich (NTSC-Referenz gegen PAL-Fassung mit Balken und Logo).",
+      "Kommandozeile: --no-video, --no-video-hw und --debug."
+    ],
+    "1.7.0 Beta": [
+      "Erste öffentliche Testversion."
+    ]
+  }
 }

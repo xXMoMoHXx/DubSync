@@ -85,6 +85,68 @@ class FormatDialog(tk.Toplevel):
         self.destroy()
 
 
+class UpdateDialog(tk.Toplevel):
+    """Fenster „Neue Version verfügbar“ mit der Liste, was neu ist."""
+
+    def __init__(self, app, info):
+        super().__init__(app)
+        self.app, self.info = app, info
+        self.title(f"{APP} – neue Version")
+        self.transient(app)
+        self.resizable(True, True)
+        self.minsize(520, 360)
+        fr = ttk.Frame(self, padding=14)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text=f"Neue Version {info['version']} ist da!", font=("Segoe UI", 13, "bold")) \
+            .pack(anchor="w")
+        sub = f"Du hast {VERSION}."
+        if info.get("date"):
+            sub += f"   Veröffentlicht: {info['date']}"
+        ttk.Label(fr, text=sub, foreground="#555").pack(anchor="w", pady=(2, 8))
+        ttk.Label(fr, text="Was ist neu?", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        box = ttk.Frame(fr)
+        box.pack(fill="both", expand=True, pady=(4, 10))
+        txt = tk.Text(box, wrap="word", height=14, width=70, relief="solid", borderwidth=1, padx=8, pady=6,
+                      font=("Segoe UI", 9), cursor="arrow")
+        sb = ttk.Scrollbar(box, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        txt.tag_configure("h", font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
+        txt.tag_configure("li", lmargin1=6, lmargin2=20, spacing1=1)
+        for v, items in info.get("changes") or [(info["version"], [info.get("text", "")])]:
+            txt.insert("end", f"Version {v}\n", "h")
+            for it in items:
+                if it.strip():
+                    txt.insert("end", f"•  {it.strip()}\n", "li")
+        txt.configure(state="disabled")
+        bf = ttk.Frame(fr)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Zur Download-Seite", command=self._open).pack(side="right")
+        ttk.Button(bf, text="Später", command=self.destroy).pack(side="right", padx=6)
+        ttk.Button(bf, text="Diese Version überspringen", command=self._skip).pack(side="left")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        x = app.winfo_rootx() + max(0, (app.winfo_width() - self.winfo_width()) // 2)
+        y = app.winfo_rooty() + max(0, (app.winfo_height() - self.winfo_height()) // 3)
+        self.geometry(f"+{x}+{y}")
+        try:
+            self.wait_visibility()
+            self.grab_set()
+        except tk.TclError:
+            pass
+        self.focus_set()
+
+    def _open(self):
+        webbrowser.open(self.info.get("url") or "https://github.com/xXMoMoHXx/DubSync/releases")
+        self.destroy()
+
+    def _skip(self):
+        self.app.skip_version = self.info["version"]
+        self.app._save_settings()
+        self.destroy()
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -100,6 +162,7 @@ class App(tk.Tk):
         self.worker = None
         self.en_info = self.de_info = self.vid_info = None
         self.last_dirs = {}      # zuletzt benutzter Ordner je Feld (en, de, video, subs, out)
+        self.skip_version = ""   # „Diese Version überspringen“
         self.extra_tracks = []   # weitere Spuren der anzupassenden Datei
         self.project_file = ""   # geladene Analyse
         self.adj_subs_file = ""
@@ -163,10 +226,9 @@ class App(tk.Tk):
             if manual:
                 messagebox.showwarning(APP, f"Update-Prüfung nicht möglich: {r}")
         elif r:
-            v, url, text = r
-            if messagebox.askyesno(APP, f"Neue Version {v} verfügbar (du hast {VERSION}).\n\n{text}\n\n"
-                                        "Download-Seite öffnen?"):
-                webbrowser.open(url)
+            if not manual and r["version"] == self.skip_version:
+                return
+            UpdateDialog(self, r)
         elif manual:
             messagebox.showinfo(APP, f"Du hast die neueste Version ({VERSION}).")
 
@@ -499,6 +561,15 @@ class App(tk.Tk):
         ttk.Checkbutton(f, text="Empfangsfehler suchen, dann:", variable=self.detect_err).pack(side="left", padx=(16, 4))
         ttk.Combobox(f, textvariable=self.err_mode, values=list(ERR_MODES), state="readonly", width=34) \
             .pack(side="left")
+        r += 1
+        self.video_match = tk.BooleanVar(value=True)
+        self.video_hw = tk.BooleanVar(value=True)
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(f, text="Bildabgleich (wenn beide Dateien ein Video haben – findet Schnitte auch in "
+                                "Dialogszenen)", variable=self.video_match).pack(side="left")
+        ttk.Checkbutton(f, text="Grafikkarte zum Dekodieren nutzen", variable=self.video_hw) \
+            .pack(side="left", padx=(16, 0))
 
         # Warteschlange
         qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=8)
@@ -1072,6 +1143,7 @@ class App(tk.Tk):
                    subs_track=subs_track, subs_file=subs_file, chapters=self.chapters.get(),
                    previews=self.previews.get(), xfade_ms=xf, maxshift_min=ms, review=self.review_var.get(),
                    allow_reorder=self.reorder.get(), detect_errors=self.detect_err.get(),
+                   video_match=self.video_match.get(), video_hw=self.video_hw.get(),
                    err_mode=ERR_MODES[self.err_mode.get()], extra_tracks=tuple(extra_tracks),
                    project_file=project_file, adj_subs_mode=adj_mode, adj_subs_track=adj_track,
                    adj_subs_file=adj_file)
@@ -1307,6 +1379,7 @@ class App(tk.Tk):
                 "wmodel": self.wmodel, "deepl_key": self.deepl_key, "wdevice": self.wdevice,
                 "ref_lang": self.ref_lang, "adj_lang": self.adj_lang, "reorder": self.reorder,
                 "detect_err": self.detect_err, "err_mode": self.err_mode,
+                "video_match": self.video_match, "video_hw": self.video_hw,
                 "debug": self.debug}
 
     def _save_settings(self):
@@ -1315,6 +1388,7 @@ class App(tk.Tk):
             data = {k: v.get() for k, v in self._settings_vars().items()}
             data["last_dirs"] = self.last_dirs
             data["subs_langs"] = self.subs_langs
+            data["skip_version"] = self.skip_version
             with open(settings_path(), "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=1)
         except Exception:
@@ -1329,6 +1403,7 @@ class App(tk.Tk):
                     v.set(data[k])
             self.last_dirs = dict(data.get("last_dirs") or {})
             self.subs_langs = list(data.get("subs_langs") or [])
+            self.skip_version = str(data.get("skip_version") or "")
             self._langs_changed()
             self._debug_toggled()
             if self.err_mode.get() not in ERR_MODES:

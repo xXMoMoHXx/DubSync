@@ -1,4 +1,4 @@
-DubSync by MoMoH – Version 1.7.0 Beta
+DubSync by MoMoH – Version 1.8.0 Beta
 =====================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -23,18 +23,23 @@ SO ARBEITET DUBSYNC
 -------------------
 1. Vergleich: Musik und Geräusche sind in beiden Sprachfassungen fast immer gleich, nur
    die Stimmen unterscheiden sich. Daran werden die Spuren abschnittsweise verglichen.
-2. Szenen: Fehlende, zusätzliche und umgestellte Szenen (andere Reihenfolge) werden
+2. Bildabgleich: Haben beide Dateien ein Video, vergleicht DubSync zusätzlich kleine
+   Bild-Fingerabdrücke. So werden Schnitte auch in langen Dialogszenen ohne Musik
+   gefunden und auf den Kameraschnitt gelegt. Auflösung, schwarze Balken, Senderlogos
+   und NTSC/PAL (auch 3:2-Pulldown) spielen dabei keine Rolle.
+3. Szenen: Fehlende, zusätzliche und umgestellte Szenen (andere Reihenfolge) werden
    erkannt – auf Wunsch im ganzen Film. Werbeblöcke in TV-Aufnahmen werden entfernt.
-3. Feinabgleich: Der Versatz wird alle 20 Sekunden auf Bruchteile einer Millisekunde
+4. Feinabgleich: Der Versatz wird alle 20 Sekunden auf Bruchteile einer Millisekunde
    gemessen. PAL-Fassungen (4 % schneller) werden erkannt und ausgeglichen.
-4. Empfangsfehler: Fehlende oder doppelte Millisekunden (Empfangsausfall), Aussetzer und
+5. Empfangsfehler: Fehlende oder doppelte Millisekunden (Empfangsausfall), Aussetzer und
    Knackser in der anzupassenden Spur werden gefunden und nach Wahl behandelt.
-5. Sprechpausen: Eine Spracherkennung (Whisper) legt jeden Sprachwechsel in eine Pause,
+6. Sprechpausen: Eine Spracherkennung (Whisper) legt jeden Sprachwechsel in eine Pause,
    damit nicht mitten im Wort umgeschaltet wird.
-6. Lautstärke: Eingefügte Stellen werden an den Pegel der angepassten Spur angeglichen
+7. Lautstärke: Eingefügte Stellen werden an den Pegel der angepassten Spur angeglichen
    (EBU R128).
-7. Kontrolle: Vor dem Schreiben kannst du jeden Übergang anhören und verschieben.
-8. Ausgabe: Neue Tonspur(en) im gewünschten Format, auf Wunsch als fertige MKV mit Video,
+8. Kontrolle: Zum Schluss wird jeder Abschnitt im Bild gegengeprüft. Vor dem Schreiben
+   kannst du jeden Übergang anhören und verschieben.
+9. Ausgabe: Neue Tonspur(en) im gewünschten Format, auf Wunsch als fertige MKV mit Video,
    Untertiteln, Kapitelmarken und einem Bericht.
 
 
@@ -57,7 +62,7 @@ INSTALLATION
 3. Falls Windows "Der Computer wurde durch Windows geschützt" meldet:
    "Weitere Informationen" → "Trotzdem ausführen".
 4. Empfohlen: Menü Hilfe → Selbsttest. DubSync erzeugt einen kurzen Testfilm und prüft
-   in ca. 20 Sekunden, ob alles richtig funktioniert.
+   in ca. 30 Sekunden, ob alles richtig funktioniert (Ton und Bildabgleich).
 
 Optional:
 - GPU_Unterstuetzung_installieren.bat – nur für NVIDIA-Grafikkarten (ca. 1 GB).
@@ -87,6 +92,13 @@ BEDIENUNG
    - Lautstärke angleichen, Tempo (PAL) erkennen, Kapitelmarken, Hörproben + Bericht.
    - Vor dem Schreiben prüfen: öffnet das Prüf-Fenster (siehe unten).
    - Umgestellte Szenen erkennen: sucht jede Szene im ganzen Film.
+   - Bildabgleich (Standard: an): wird automatisch genutzt, wenn Referenz und
+     anzupassende Datei ein Video haben. Kostet etwas Zeit (beide Videos werden einmal
+     gelesen), macht die Erkennung aber deutlich sicherer – vor allem bei Dialogszenen,
+     TV-Aufnahmen und kurzen oder umgestellten Szenen. "Grafikkarte zum Dekodieren
+     nutzen" beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
+     genommen. Passen die Bilder gar nicht zusammen (z. B. anderer Bildausschnitt),
+     schaltet DubSync den Bildabgleich von selbst ab.
    - Empfangsfehler suchen, dann:
        übernehmen        Fehler bleibt hörbar, aber zeitlich exakt (fehlende Millisekunden
                          werden als Stille in der richtigen Länge eingefügt)
@@ -153,8 +165,13 @@ Diese Version ist eine Testversion. Rückmeldungen helfen sehr!
 
 BEKANNTE GRENZEN
 ----------------
-- Erkannt wird über Musik und Geräusche. Bei langen Dialogen ohne Hintergrund kann ein
-  Übergang etwas ungenauer werden. Solche Stellen markieren Bericht und Prüf-Fenster.
+- Ohne Video wird nur über Musik und Geräusche erkannt. Bei langen Dialogen ohne
+  Hintergrund kann ein Übergang dann ungenauer werden. Mit Bildabgleich (beide Dateien
+  mit Video) ist das gelöst. Unsichere Stellen markieren Bericht und Prüf-Fenster.
+- Bildabgleich: Fassungen mit völlig anderem Bildausschnitt (z. B. 4:3 "Open Matte"
+  gegen 16:9) werden nicht verglichen – dann zählt nur der Ton.
+- Schnitte, die nur über das Bild gefunden werden, sind bildgenau (±1 Bild, 40 ms);
+  überall, wo der Ton es zulässt, geht es weiter auf die Millisekunde.
 - Sehr kurze umgestellte Szenen (unter ca. 10 s) werden eventuell nicht erkannt und dann
   mit Referenz-Ton gefüllt.
 - Empfangsfehler: Zeitverluste werden ab ca. 0,25 ms gefunden. Aussetzer und Knackser
@@ -184,13 +201,15 @@ KOMMANDOZEILE (ohne Fenster)
    .venv\Scripts\python.exe -m dubsync --en film.mkv --de deutsch.ac3 --out Zielordner
         --format "AC3 (Dolby Digital)" [--ref-lang en --adj-lang de] [--err-mode keep]
         [--subs-auto de,fr] [--extra-tracks 1] [--project Name.dubsync.json]
+        [--no-video] [--no-video-hw] [--debug]
 
 
 PROJEKTSEITE, UPDATES, FEHLER MELDEN
 ------------------------------------
 Projektseite und Downloads: https://github.com/xXMoMoHXx/DubSync
 Neue Versionen:             https://github.com/xXMoMoHXx/DubSync/releases
-                            (DubSync meldet sich beim Start selbst, wenn es eine neue gibt)
+                            (DubSync meldet sich beim Start selbst, wenn es eine neue gibt,
+                            und zeigt in einem Fenster, was neu ist)
 Fehler melden:              https://github.com/xXMoMoHXx/DubSync/issues
                             (Fehlerbericht-ZIP aus dem Menü Hilfe anhängen)
 

@@ -28,6 +28,9 @@ def main(argv=None):
     ap.add_argument("--err-mode", default="keep", choices=["keep", "bridge", "smooth"])
     ap.add_argument("--no-errors", action="store_true")
     ap.add_argument("--no-reorder", action="store_true")
+    ap.add_argument("--no-video", action="store_true", help="keinen Bildabgleich verwenden")
+    ap.add_argument("--no-video-hw", action="store_true", help="Videos ohne Grafikkarte dekodieren")
+    ap.add_argument("--debug", action="store_true", help="Diagnose-Ausgaben anzeigen und als Datei speichern")
     ap.add_argument("--project", default="")
     ap.add_argument("--extra-tracks", default="", help="weitere Spuren der anzupassenden Datei, z. B. 1,2")
     ap.add_argument("--adj-subs-track", type=int, default=None)
@@ -37,6 +40,7 @@ def main(argv=None):
               speech_cuts=not a.no_speech, speech_ext_s=a.ext, whisper_model=a.whisper_model,
               deepl_key=a.deepl_key, ref_lang=a.ref_lang, adj_lang=a.adj_lang, err_mode=a.err_mode,
               detect_errors=not a.no_errors, allow_reorder=not a.no_reorder, project_file=a.project,
+              video_match=not a.no_video, video_hw=not a.no_video_hw,
               extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()))
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
@@ -54,7 +58,8 @@ def main(argv=None):
             last[0] = p
             print(f"[{p:3d}%] Schritt {d['step_no']}/{d['n_steps']} {d['step']}: {d['detail']}", file=sys.stderr)
 
-    r = run_job(job, print, prog)
+    job.debug = a.debug
+    r = run_job(job, print, prog, debug=(lambda m: print(m, file=sys.stderr)) if a.debug else None)
     return r
 
 
