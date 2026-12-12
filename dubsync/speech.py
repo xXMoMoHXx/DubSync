@@ -137,7 +137,7 @@ def list_gpus():
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command",
                               "(Get-CimInstance Win32_VideoController).Name"],
-                             capture_output=True, text=True, timeout=20, **ff._POPEN_KW).stdout
+                             capture_output=True, text=True, timeout=20, check=False, **ff._POPEN_KW).stdout
         return [l.strip() for l in out.splitlines() if l.strip()]
     except Exception:
         return []
@@ -154,8 +154,8 @@ def gpu_info():
         setup_cuda_dlls()
         import ctranslate2
         n = ctranslate2.get_cuda_device_count()
-    except Exception:
-        pass
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Hinweis] speech:157 ignoriert: {e}")
     if n:
         ok, miss = cuda_libs_ok()
         parts.append("CUDA bereit" if ok else f"CUDA-Bibliotheken fehlen ({miss}) → "
@@ -337,8 +337,8 @@ def _prefer_vulkan():
         import ctranslate2
         if ctranslate2.get_cuda_device_count() > 0 and cuda_libs_ok()[0]:
             return False
-    except Exception:
-        pass
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Hinweis] speech:340 ignoriert: {e}")
     names = " ".join(list_gpus())
     return any(k in names for k in ("AMD", "Radeon", "Arc"))
 
@@ -379,6 +379,22 @@ def vad_intervals(audio16):
         return [(t["start"] / SR16, t["end"] / SR16) for t in ts]
     except Exception:
         return _energy_vad(audio16)
+
+
+def has_speech(audio16):
+    """Ist in diesem Ausschnitt überhaupt Sprache? (Silero-VAD; im Zweifel ja)."""
+    if len(audio16) < SR16 // 4:
+        return False
+    if float(np.sqrt(np.mean(np.square(audio16, dtype=np.float64)))) < 10 ** (-60 / 20):
+        return False                                   # praktisch digitale Stille
+    try:
+        from faster_whisper.vad import get_speech_timestamps, VadOptions
+        ts = get_speech_timestamps(audio16.astype(np.float32),
+                                   VadOptions(threshold=0.35, min_speech_duration_ms=150, speech_pad_ms=40))
+        return bool(ts)
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Sprache] VAD nicht verfügbar ({e}) – Whisper prüft selbst")
+        return True
 
 
 def _energy_vad(x):

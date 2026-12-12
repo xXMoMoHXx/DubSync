@@ -3,12 +3,13 @@ import html
 import os
 
 from .ff import fmt_time
+from .version import VERSION
 
 
 def _conf(seg, plan):
     if seg["src"] != "de":
         return "", ""
-    p = plan[seg["run"]]
+    p = _plan_of(seg, plan)
     if seg.get("video_bad"):
         return "Bild passt nicht – bitte prüfen", "low"
     ncc = p.get("ncc", 0)
@@ -19,6 +20,11 @@ def _conf(seg, plan):
     if p.get("n_anchor", 0) >= 1 and ncc >= 0.4 and cut >= 0.2:
         return "mittel", "mid"
     return "niedrig – bitte anhören", "low"
+
+
+def _plan_of(seg, plan):
+    r = seg.get("run")
+    return plan[r] if isinstance(r, int) and 0 <= r < len(plan) else {}
 
 
 ERR_NAMES = {"loss": "Zeitverlust", "gain": "Zusatzdaten", "dropout": "Aussetzer", "click": "Knackser"}
@@ -37,7 +43,7 @@ def write(path, d):
         if s["src"] == "de":
             src = d["an"] + (" (umgestellt)" if s.get("reorder") else "")
             detail = f"{d['an']} ab {fmt_time(s['a'] + s['d'])}, Versatz {s['d'] * 1000:+.2f} ms"
-            p = plan[s["run"]]
+            p = _plan_of(s, plan)
             if p.get("d_spread_ms") is not None:
                 detail += f" (Streuung {p['d_spread_ms']:.2f} ms, {p['n_anchor']} Messpunkte)"
             if s.get("vmatch") is not None:
@@ -53,7 +59,8 @@ def write(path, d):
             gain = ""
         elif s["src"] == "sil":
             src = "Stille"
-            detail = f"Empfangsfehler übernommen: {s['err']['ms']:.1f} ms fehlen in der Aufnahme"
+            detail = (f"Empfangsfehler übernommen: {s['err']['ms']:.1f} ms fehlen in der Aufnahme" if s.get("err")
+                      else "Stille")
             gain = ""
         else:
             src = f"<b>{d['rn']}</b>"
@@ -62,7 +69,7 @@ def write(path, d):
                 c = chk.get(s["check"])
                 if c:
                     detail = f"Prüfpunkt {c['id']}: {html.escape(c['title'])}"
-            if s.get("glitch"):
+            if s.get("glitch") and s.get("err"):
                 if s["err"].get("edit"):
                     detail = f"kleiner Schnittunterschied ({s['err']['ms']:.0f} ms) – Fehlendes aus {d['rn']}"
                 else:
@@ -75,6 +82,8 @@ def write(path, d):
                     detail += f"<br>{lab}: {st}" + (f", um {abs(m['moved']) * 1000:.0f} ms verschoben"
                                                      if abs(m["moved"]) > 0.005 else "")
             gain = f"{s['gain']:+.1f} dB"
+        if s.get("manual"):
+            detail += "<br><i>im Kontrollfenster von Hand geändert</i>"
         conf, cls = _conf(s, plan)
         audio = ""
         if i in prev:
@@ -129,7 +138,7 @@ def write(path, d):
     un_html = ("<p>" + ", ".join(f"{fmt_time(a / rr)}–{fmt_time(b / rr)}" for a, b in un) + "</p>") if un else \
         "<p>Keine (alle längeren Teile wurden verwendet).</p>"
     doc = f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
-<title>DubSync by MoMoH – Bericht – {html.escape(os.path.basename(d['out']))}</title>
+<title>DubSync {VERSION} – Bericht – {html.escape(os.path.basename(d['out']))}</title>
 <style>
 body{{font-family:Segoe UI,Arial,sans-serif;margin:2em;color:#222;max-width:1400px}}
 h1{{font-size:1.5em}} table{{border-collapse:collapse;width:100%;font-size:.9em}}
@@ -138,7 +147,7 @@ th{{background:#f0f0f0}} tr.en{{background:#fff6dd}} .ok{{color:#1a7f37}} .mid{{
 .low{{color:#cf222e;font-weight:bold}} dl{{display:grid;grid-template-columns:max-content auto;gap:4px 16px}}
 dt{{font-weight:bold}} audio{{height:28px;width:260px}}
 </style></head><body>
-<h1>DubSync by MoMoH – Bericht</h1>
+<h1>DubSync {VERSION} – Bericht</h1>
 <dl>
 <dt>Ergebnis</dt><dd>{html.escape(d['out'])}</dd>
 <dt>Referenz ({d['rn']})</dt><dd>{html.escape(job['en_path'])}<br>{html.escape(d['ea'])}</dd>

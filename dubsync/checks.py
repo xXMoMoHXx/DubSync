@@ -536,6 +536,64 @@ def _lev(env, t0, t1):
     return float(10 * np.log10(np.mean(10 ** (env[i0:i1] / 10)) + 1e-12))
 
 
+LEVEL_FIX_MIN = 2.0      # ab diesem Sprung wird nachkorrigiert
+LEVEL_FIX_MAX = 12.0     # höchstens so weit
+
+
+def _jump_at(res, segs, k):
+    """Pegelsprung (dB) am Übergang vor Stück k, verglichen mit der Referenz an derselben Stelle."""
+    eE, eG = res.get("envE"), res.get("envG")
+    L, R = segs[k - 1], segs[k]
+    t = R["a"]
+    if t - L["a"] < 0.6 or R["b"] - t < 0.6:
+        return None
+
+    def side(sg, t0, t1):
+        if sg["src"] == "sil":
+            return None
+        if sg["src"] == "de":
+            v = _lev(eG, t0 + sg["d"], t1 + sg["d"])
+            return None if v is None else v + sg.get("gain", 0.0)
+        v = _lev(eE, t0, t1)
+        return None if v is None else v + sg.get("gain", 0.0)
+    lb, la = side(L, t - 1.0, t - 0.15), side(R, t + 0.15, t + 1.0)
+    rb, ra = _lev(eE, t - 1.0, t - 0.15), _lev(eE, t + 0.15, t + 1.0)
+    if None in (lb, la, rb, ra) or max(lb, la) < -50:
+        return None
+    return (la - lb) - (ra - rb)
+
+
+def level_fix(res, segs, log=None):
+    """Eingefügte Referenz-Stücke so nachregeln, dass an beiden Kanten kein Pegelsprung bleibt, den die Referenz
+    an der Stelle nicht hat (Ausgleich zwischen Anfangs- und Endkante, höchstens ±12 dB). -> Anzahl geändert"""
+    if res.get("envE") is None or res.get("envG") is None:
+        return 0
+    n = 0
+    for i, s in enumerate(segs):
+        if s["src"] != "en" or s.get("gain_manual"):
+            continue
+        j1 = _jump_at(res, segs, i) if i > 0 else None
+        j2 = _jump_at(res, segs, i + 1) if i + 1 < len(segs) else None
+        # Nur wenn beide Kanten übereinstimmend sagen „Stück zu laut“ (+/−) bzw. „zu leise“ (−/+), ist der Pegel des
+        # Stücks falsch. Ein Sprung nur an einer Kante gehört meist zur Szene (andere Abmischung) – nur warnen.
+        if j1 is None or j2 is None or j1 * j2 >= 0:
+            continue
+        if abs(j1 + j2) > max(4.0, 0.5 * max(abs(j1), abs(j2))):
+            continue
+        x = (j2 - j1) / 2
+        if abs(x) < LEVEL_FIX_MIN:
+            continue
+        x = max(-24.0, min(24.0, x))
+        s["gain"] = s.get("gain", 0.0) + x
+        s["gain_fix"] = round(x, 1)
+        n += 1
+        ff.dbg(f"[Lautheit] Übergang {ff.fmt_time(s['a'])}: eingefügtes Stück um {x:+.1f} dB nachgeregelt "
+               f"(Sprung vorher {'' if j1 is None else f'{j1:+.1f}'} / {'' if j2 is None else f'{j2:+.1f}'} dB)")
+    if n and log:
+        log(f"Lautstärke an {n} Übergang/Übergängen automatisch angeglichen.")
+    return n
+
+
 def level_jumps(res, segs, warns):
     """Hörbare Pegelsprünge an den Übergängen (die es in der Referenz an der Stelle nicht gibt)."""
     eE, eG = res.get("envE"), res.get("envG")
@@ -547,7 +605,8 @@ def level_jumps(res, segs, warns):
         if sg["src"] == "sil":
             return -120.0
         if sg["src"] == "de":
-            return _lev(eG, t0 + sg["d"], t1 + sg["d"])
+            v = _lev(eG, t0 + sg["d"], t1 + sg["d"])
+            return None if v is None else v + sg.get("gain", 0.0)
         v = _lev(eE, t0, t1)
         return None if v is None else v + sg.get("gain", 0.0)
     for i in range(1, len(segs)):
@@ -613,8 +672,8 @@ def very_different(job, res, segs, en_info, de_info):
         arG = _ar(de_info, fp[1]["crop"] if fp else None)
         if arE and arG and max(arE, arG) / min(arE, arG) > 1.15:
             why.append(f"anderes Bildformat ({arE:.2f}:1 gegen {arG:.2f}:1)")
-    except Exception:
-        pass
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Hinweis] checks:616 ignoriert: {e}")
     # Längere Fassungen (Extended Cut usw.) sind der Normalfall – auffällig ist erst sehr viel Referenz-Ton
     # oder eine sehr zerstückelte Zuordnung.
     E = res["E_dur"]

@@ -2,6 +2,7 @@
 import json
 import time
 import os
+import sys
 import queue
 import threading
 import traceback
@@ -10,11 +11,14 @@ import webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from . import ff, output as O, speech as SP, translate as TR
+from . import ff, output as O, speech as SP, translate as TR, branding as B, tray as TRAY
 from .pipeline import Job, run_job
 
-APP = "DubSync by MoMoH"
 from .version import VERSION
+APP = B.APP                 # „DubSync“ – überall im Programm
+APP_FULL = B.APP_FULL       # „DubSync by MoMoH“ – nur im Über-Fenster
+CLOSE_MODES = {"Jedes Mal fragen": "ask", "In die Taskleiste verkleinern": "taskbar",
+               "In den Infobereich verkleinern (neben der Uhr)": "tray", "DubSync beenden": "quit"}
 MEDIA_TYPES = [
     ("Video- und Audiodateien", "*.mkv *.mp4 *.m4v *.avi *.mov *.ts *.m2ts *.mts *.vob *.mpg *.mpeg *.wmv "
                                 "*.webm *.flv *.ogm *.ogv *.3gp *.ac3 *.eac3 *.ec3 *.dts *.dtshd *.thd *.truehd "
@@ -26,6 +30,8 @@ CHANNEL_CHOICES = {"Wie anzupassende Spur": "auto", "Stereo (2.0)": "stereo", "5
                    "Mono": "mono"}
 SR_CHOICES = {"Automatisch": 0, "48000 Hz": 48000, "44100 Hz": 44100, "96000 Hz": 96000}
 PLEASE = "— bitte wählen —"
+SENS_MODES = {"Normal": "normal",
+              "Tolerant – alte Filme, schwankende Geschwindigkeit, andere Abmischung": "tolerant"}
 ERR_MODES = {"übernehmen (zeitlich exakt)": "keep", "durch Referenz-Ton ersetzen": "bridge",
              "glätten (kurze Fehler überblenden)": "smooth"}
 AUTO_SUBS = "Automatisch erstellen (Spracherkennung + Übersetzung)"
@@ -33,7 +39,7 @@ AUTO_SUBS = "Automatisch erstellen (Spracherkennung + Übersetzung)"
 
 def settings_path():
     base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
-    return os.path.join(base, APP, "einstellungen.json")
+    return os.path.join(base, B.DATA_NAME, "einstellungen.json")
 
 
 def open_path(p):
@@ -150,7 +156,8 @@ class UpdateDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(f"{APP} – Version {VERSION} – Tonspuren automatisch anpassen")
+        self.title(B.title())
+        B.set_icon(self)
         self.geometry("1060x980")
         self.minsize(900, 700)
         try:
@@ -172,6 +179,8 @@ class App(tk.Tk):
         self._load_settings()
         self._update_default_choices()
         self._install_context_menu()
+        self.tray = TRAY.Tray(self._restore, self._quit)
+        self._tray_hint = False
         self.after(100, self._poll)
         self.protocol("WM_DELETE_WINDOW", self._close)
         if not ff.FFMPEG or not ff.FFPROBE:
@@ -188,7 +197,7 @@ class App(tk.Tk):
         m.add_separator()
         m.add_command(label="Fertige Datei prüfen und reparieren …", command=self._check_file)
         m.add_separator()
-        m.add_command(label="Beenden", command=self._close)
+        m.add_command(label="Beenden", command=self._quit)
         mb.add_cascade(label="Datei", menu=m)
         h = tk.Menu(mb, tearoff=0)
         h.add_command(label="Anleitung", command=lambda: open_path(os.path.join(ff.app_dir(), "LIESMICH.txt")))
@@ -198,13 +207,28 @@ class App(tk.Tk):
         h.add_command(label="Projektseite auf GitHub", command=lambda: webbrowser.open("https://github.com/xXMoMoHXx/DubSync"))
         h.add_command(label="Fehler melden (GitHub)", command=lambda: webbrowser.open("https://github.com/xXMoMoHXx/DubSync/issues"))
         h.add_separator()
-        h.add_command(label=f"Über {APP}", command=lambda: messagebox.showinfo(
-            APP, f"{APP}\nVersion {VERSION}\n\nPasst Tonspuren automatisch an andere Schnittfassungen an.\n"
-                 "Lizenz: GNU GPL v3 (siehe LICENSE)\nhttps://github.com/xXMoMoHXx/DubSync\n\n"
-                 "Verwendete Fremdsoftware: siehe DRITTANBIETER.txt"))
+        h.add_command(label=f"Über {APP_FULL}", command=self._about)
         mb.add_cascade(label="Hilfe", menu=h)
         self.config(menu=mb)
         self.after(3000, self._check_update)
+        self.after(1200, self._check_python)
+
+    def _check_python(self):
+        """Hinweis, wenn eine nicht empfohlene Python-Version läuft (einmal pro Version)."""
+        v = sys.version_info
+        if (v.major, v.minor) in ((3, 11), (3, 12), (3, 13)):
+            return
+        pv = f"{v.major}.{v.minor}"
+        if getattr(self, "py_warned", "") == pv:
+            return
+        self.py_warned = pv
+        self._save_settings()
+        messagebox.showwarning(APP, f"DubSync läuft mit Python {pv}.\n\nEmpfohlen ist Python 3.12 – nur dafür gibt es "
+                               "alle Zusatzpakete fertig (Spracherkennung, Offline-Übersetzung der Untertitel). "
+                               "Mit anderen Versionen kann z. B. die Übersetzung fehlen.\n\nAbhilfe: DubSync schließen und "
+                               "DubSync_starten.bat neu starten – sie richtet die Umgebung dann selbst mit "
+                               "Python 3.12 neu ein (wird bei Bedarf automatisch heruntergeladen).",
+                               parent=self)
 
     # ------------------------------------------------------------------ Zusatzfunktionen
     def _check_update(self, manual=False):
@@ -435,6 +459,11 @@ class App(tk.Tk):
             stem = safe_name(j.out_name) or default_name(j.en_path, j.adj_lang)
             for suf in ("_Debug.log", "_Bericht.html", ".dubsync.json"):
                 files.append(os.path.join(j.out_dir, stem + suf))
+        try:
+            from . import learn
+            files += learn.recent(5)       # Lern-Daten (nur Zahlen) helfen bei der Fehlersuche
+        except Exception as e:      # noqa: BLE001
+            ff.dbg(f"[Lernen] Lern-Daten nicht beigelegt: {e}")
         settings = {k: v.get() for k, v in self._settings_vars().items()}
         try:
             bugreport.make_zip(p, self.log_txt.get("1.0", "end"), settings, files)
@@ -586,7 +615,7 @@ class App(tk.Tk):
         f = ttk.Frame(opt)
         f.grid(row=r, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(f, text="Kapitelmarken an den eingefügten Stellen", variable=self.chapters).pack(side="left")
-        ttk.Checkbutton(f, text="Vor dem Schreiben prüfen (Übergänge anhören/verschieben)",
+        ttk.Checkbutton(f, text="Vor dem Schreiben prüfen (Kontrollfenster mit Player und Timeline)",
                         variable=self.review_var).pack(side="left", padx=12)
         ttk.Checkbutton(f, text="Hörproben der Übergänge + Bericht", variable=self.previews).pack(side="left", padx=12)
         r += 1
@@ -618,6 +647,20 @@ class App(tk.Tk):
                                 "Dialogszenen)", variable=self.video_match).pack(side="left")
         ttk.Checkbutton(f, text="Grafikkarte zum Dekodieren nutzen", variable=self.video_hw) \
             .pack(side="left", padx=(16, 0))
+        r += 1
+        self.sensitivity = tk.StringVar(value=list(SENS_MODES)[0])
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(f, text="Empfindlichkeit:").pack(side="left")
+        ttk.Combobox(f, textvariable=self.sensitivity, values=list(SENS_MODES), state="readonly", width=58) \
+            .pack(side="left", padx=(6, 0))
+        r += 1
+        self.close_mode = tk.StringVar(value=list(CLOSE_MODES)[0])
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(f, text="Beim Schließen (X):").pack(side="left")
+        ttk.Combobox(f, textvariable=self.close_mode, values=list(CLOSE_MODES), state="readonly", width=44) \
+            .pack(side="left", padx=(6, 0))
 
         # Warteschlange
         qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=8)
@@ -1192,6 +1235,7 @@ class App(tk.Tk):
                    previews=self.previews.get(), xfade_ms=xf, maxshift_min=ms, review=self.review_var.get(),
                    allow_reorder=self.reorder.get(), detect_errors=self.detect_err.get(),
                    video_match=self.video_match.get(), video_hw=self.video_hw.get(),
+                   sensitivity=SENS_MODES.get(self.sensitivity.get(), "normal"),
                    err_mode=ERR_MODES[self.err_mode.get()], extra_tracks=tuple(extra_tracks),
                    project_file=project_file, adj_subs_mode=adj_mode, adj_subs_track=adj_track,
                    adj_subs_file=adj_file)
@@ -1296,6 +1340,7 @@ class App(tk.Tk):
                 self.msgs.put(("ui", lambda jj=jj, e=e: messagebox.askyesno(
                     APP, f"Beim Auftrag ist ein Fehler aufgetreten:\n\n{e}\n\nFehlerbericht für das Forum "
                          "erstellen?") and self._bugreport(jj), threading.Event(), {}))
+        self.msgs.put(("notify",))
         self.msgs.put(("done",))
 
     def _ask_tv(self, j):
@@ -1329,9 +1374,18 @@ class App(tk.Tk):
         return box.get("res")
 
     def _review(self, data):
-        from .review import run_review
         self.deiconify()
         self.lift()
+        if data.get("ea") is not None:
+            try:
+                from .editor import run_editor
+                return run_editor(self, data)
+            except ff.Cancelled:
+                raise
+            except Exception as e:          # Notlösung: bisheriges Prüf-Fenster
+                ff.dbg(f"[Kontrolle] neues Fenster nicht möglich: {e}")
+                self.msgs.put(("log", f"Hinweis: Neues Kontrollfenster nicht möglich ({e}) – einfaches Prüf-Fenster."))
+        from .review import run_review
         return run_review(self, data)
 
     def _poll(self):
@@ -1349,6 +1403,7 @@ class App(tk.Tk):
                         self.log_txt.see("end")
                 elif m[0] == "ui":
                     _, fn, ev, box = m
+                    self._need_user()
                     if last_prog:   # Fortschritt vor dem Dialog noch anzeigen
                         _, d, k, n = last_prog
                         self._prog = dict(d=d, k=k, n=n, t=time.time(), step_start=time.time(),
@@ -1361,6 +1416,8 @@ class App(tk.Tk):
                         box["err"] = e
                     finally:
                         ev.set()
+                elif m[0] == "notify":
+                    self._notify_done()
                 elif m[0] == "gpu":
                     n_gpu, txt = m[1]
                     self.gpu_lbl.config(text="  " + txt, foreground="#1a7f37" if n_gpu else "#777")
@@ -1396,6 +1453,11 @@ class App(tk.Tk):
             self._prog = dict(d=d, k=k, n=n, t=now, step_start=step_start, job_start=job_start)
         if self._prog and self.worker and self.worker.is_alive():
             self._render_progress(now)
+            if self.tray.visible:
+                self.tray.set_title(f"{APP} – " + self.status_total.cget("text").replace("Gesamt: ", ""))
+        elif self.tray.visible:
+            self.tray.set_title(B.title())
+        self.tray.poll()
         self.after(100, self._poll)
 
     @staticmethod
@@ -1462,7 +1524,7 @@ class App(tk.Tk):
                 "ref_lang": self.ref_lang, "adj_lang": self.adj_lang, "reorder": self.reorder,
                 "detect_err": self.detect_err, "err_mode": self.err_mode,
                 "video_match": self.video_match, "video_hw": self.video_hw,
-                "debug": self.debug}
+                "sensitivity": self.sensitivity, "close_mode": self.close_mode, "debug": self.debug}
 
     def _save_settings(self):
         try:
@@ -1471,10 +1533,11 @@ class App(tk.Tk):
             data["last_dirs"] = self.last_dirs
             data["subs_langs"] = self.subs_langs
             data["skip_version"] = self.skip_version
+            data["py_warned"] = getattr(self, "py_warned", "")
             with open(settings_path(), "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=1)
-        except Exception:
-            pass
+        except Exception as e:      # noqa: BLE001
+            ff.dbg(f"[Hinweis] gui:1495 ignoriert: {e}")
 
     def _load_settings(self):
         try:
@@ -1486,6 +1549,7 @@ class App(tk.Tk):
             self.last_dirs = dict(data.get("last_dirs") or {})
             self.subs_langs = list(data.get("subs_langs") or [])
             self.skip_version = str(data.get("skip_version") or "")
+            self.py_warned = str(data.get("py_warned") or "")
             self._langs_changed()
             self._debug_toggled()
             if self.err_mode.get() not in ERR_MODES:
@@ -1494,29 +1558,184 @@ class App(tk.Tk):
                 self.channels.set(list(CHANNEL_CHOICES)[0])
             if self.wdevice.get() not in SP.DEVICES:
                 self.wdevice.set(list(SP.DEVICES)[0])
+            if self.close_mode.get() not in CLOSE_MODES:
+                self.close_mode.set(list(CLOSE_MODES)[0])
             if self.wmodel.get() not in SP.MODELS:
                 self.wmodel.set(list(SP.MODELS)[0])
             self._fmt_changed()
-        except Exception:
+        except Exception as e:      # noqa: BLE001
+            ff.dbg(f"[Hinweis] gui:1519 ignoriert: {e}")
+
+    # ------------------------------------------------------------------ Schließen / Infobereich
+    def _close(self):
+        """Klick auf X: je nach Einstellung verkleinern oder beenden (beim ersten Mal fragen)."""
+        mode = CLOSE_MODES.get(self.close_mode.get(), "ask")
+        if mode == "ask":
+            mode = self._ask_close()
+            if mode is None:
+                return
+            self.close_mode.set(next(k for k, v in CLOSE_MODES.items() if v == mode))
+            self._save_settings()
+        if mode == "taskbar":
+            self.iconify()
+        elif mode == "tray":
+            self._to_tray()
+        else:
+            self._quit()
+
+    def _ask_close(self):
+        """Fragt einmal, was das X tun soll. Die Antwort wird gespeichert (änderbar unter Optionen)."""
+        dlg = tk.Toplevel(self)
+        dlg.title(APP)
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        box = {"v": None}
+        fr = ttk.Frame(dlg, padding=16)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text="Was soll beim Schließen passieren?", font=("Segoe UI", 11, "bold")
+                  if os.name == "nt" else ("DejaVu Sans", 11, "bold")).pack(anchor="w")
+        ttk.Label(fr, text="Deine Wahl wird gespeichert und gilt ab jetzt immer.\nÄndern kannst du sie jederzeit "
+                           "unter „3. Optionen“, Zeile „Beim Schließen (X)“.", foreground="#555",
+                  justify="left").pack(anchor="w", pady=(4, 12))
+
+        def pick(v):
+            box["v"] = v
+            dlg.destroy()
+        for txt, v in (("In die Taskleiste verkleinern", "taskbar"),
+                       ("In den Infobereich verkleinern (neben der Uhr)", "tray"),
+                       ("DubSync beenden", "quit")):
+            if v == "tray" and not TRAY.available():
+                continue
+            ttk.Button(fr, text=txt, command=lambda v=v: pick(v)).pack(fill="x", pady=2)
+        ttk.Button(fr, text="Abbrechen", command=dlg.destroy).pack(anchor="e", pady=(10, 0))
+        dlg.protocol("WM_DELETE_WINDOW", dlg.destroy)
+        dlg.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dlg.winfo_reqwidth()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dlg.winfo_reqheight()) // 3
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dlg.grab_set()
+        dlg.focus_set()
+        self.wait_window(dlg)
+        return box["v"]
+
+    def _to_tray(self):
+        if not self.tray.show():
+            self.iconify()            # kein Infobereich möglich -> Taskleiste
+            return
+        self.withdraw()
+        self.after(2000, self._tray_check)
+        if not self._tray_hint:
+            self._tray_hint = True
+            self.tray.notify(APP, "DubSync läuft im Infobereich weiter. Doppelklick auf das Symbol öffnet es wieder.")
+
+    def _tray_check(self):
+        """Sicherung: Ist kein Symbol im Infobereich erschienen, das Fenster nicht unerreichbar lassen."""
+        if self.state() == "withdrawn" and not self.tray.ok():
+            self.tray.hide()
+            self.deiconify()
+            self.iconify()
+            self.msgs.put(("log", "Hinweis: Das Symbol im Infobereich konnte nicht angezeigt werden – "
+                                  "DubSync wurde stattdessen in die Taskleiste verkleinert."))
+
+    def _restore(self):
+        self.tray.hide()
+        self.deiconify()
+        self.lift()
+        try:
+            self.focus_force()
+        except tk.TclError:
             pass
 
-    def _close(self):
+    def _hidden(self):
+        try:
+            return self.state() in ("withdrawn", "iconic")
+        except tk.TclError:
+            return False
+
+    def _need_user(self):
+        """Ein Dialog wartet (z. B. Kontrollfenster): Fenster zurückholen und Bescheid geben."""
+        if not self._hidden():
+            return
+        in_tray = self.tray.visible
+        if in_tray:
+            self.tray.notify(APP, "DubSync braucht eine Entscheidung von dir.")
+        self._restore()
+        B.flash_taskbar(self)
+
+    def _notify_done(self):
+        """Alle Aufträge durch: Windows-Meldung (Infobereich) bzw. Taskleiste blinken lassen."""
+        sts = [j["status"] for j in self.jobs if j.get("status") not in (None, "wartet")]
+        if not sts:
+            return
+        if len(sts) == 1:
+            j = next(j for j in self.jobs if j.get("status") not in (None, "wartet"))
+            from .pipeline import safe_name, default_name
+            jb = j["job"]
+            msg = f"{safe_name(jb.out_name) or default_name(jb.en_path, jb.adj_lang)}: {sts[0]}"
+        else:
+            n_ok = sum(1 for x in sts if x.startswith("fertig"))
+            msg = f"{n_ok} von {len(sts)} Aufträgen fertig."
+            cols = [x.split("–")[1].split("(")[0].strip() for x in sts if x.startswith("fertig") and "–" in x]
+            if cols:
+                msg += " Ampel: " + ", ".join(f"{cols.count(c)}× {c}" for c in dict.fromkeys(cols))
+        title = f"{APP} – fertig"
+        if self.tray.visible:
+            self.tray.notify(title, msg)
+        else:
+            try:
+                focused = self.focus_displayof() is not None
+            except tk.TclError:
+                focused = False
+            if self._hidden() or not focused:
+                B.flash_taskbar(self)
+                if self._hidden() and TRAY.available() and self.tray.show():   # kurz ein Symbol für die Meldung
+                    self.tray.notify(title, msg)
+                    self.after(12000, lambda: (self.state() != "withdrawn") and self.tray.hide())
+
+    def _about(self):
+        dlg = tk.Toplevel(self)
+        dlg.title(f"Über {APP_FULL}")
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        fr = ttk.Frame(dlg, padding=18)
+        fr.pack(fill="both", expand=True)
+        try:
+            self._about_img = tk.PhotoImage(master=dlg, file=B.res("icon_256.png")).subsample(2, 2)
+            ttk.Label(fr, image=self._about_img).grid(row=0, column=0, rowspan=3, padx=(0, 18), sticky="n")
+        except tk.TclError:
+            pass
+        big = ("Segoe UI", 16, "bold") if os.name == "nt" else ("DejaVu Sans", 16, "bold")
+        ttk.Label(fr, text=APP_FULL, font=big).grid(row=0, column=1, sticky="w")
+        ttk.Label(fr, text=f"Version {VERSION}", foreground="#555").grid(row=1, column=1, sticky="w")
+        ttk.Label(fr, text="Passt Tonspuren automatisch an andere Schnittfassungen an.\n\n"
+                           "Lizenz: GNU GPL v3 (siehe LICENSE)\n"
+                           "Verwendete Fremdsoftware: siehe DRITTANBIETER.txt", justify="left") \
+            .grid(row=2, column=1, sticky="w", pady=(10, 0))
+        bf = ttk.Frame(fr)
+        bf.grid(row=3, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        ttk.Button(bf, text="Projektseite auf GitHub",
+                   command=lambda: webbrowser.open("https://github.com/xXMoMoHXx/DubSync")).pack(side="left", padx=4)
+        ttk.Button(bf, text="OK", command=dlg.destroy).pack(side="left")
+        dlg.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dlg.winfo_reqwidth()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dlg.winfo_reqheight()) // 3
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dlg.grab_set()
+
+    def _quit(self):
+        if self.state() == "withdrawn":
+            self._restore()
         if self.worker and self.worker.is_alive():
-            if not messagebox.askyesno(APP, "Es läuft noch ein Auftrag. Trotzdem beenden?"):
+            if not messagebox.askyesno(APP, "Es läuft noch ein Auftrag. Trotzdem beenden?", parent=self):
                 return
             ff.CANCEL.set()
         self._save_settings()
+        self.tray.hide()
         self.destroy()
 
-
 def main():
-    if os.name == "nt":
-        try:
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            pass
-    App().mainloop()
+    from .launcher import main as start
+    start()
 
 
 if __name__ == "__main__":
