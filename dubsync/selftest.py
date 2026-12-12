@@ -256,7 +256,35 @@ def run(log, progress=None, debug=None):
         lines.append(("✓" if speech.whisper_available() else "–") + " Spracherkennung (faster-whisper) "
                      + ("installiert" if speech.whisper_available() else "nicht installiert (optional)"))
         lines.append("ℹ " + speech.gpu_info()[1])
-    except Exception:
-        pass
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Hinweis] selftest:259 ignoriert: {e}")
     lines.append(f"ℹ Hochwertiges Resampling (soxr): {'ja' if ff.has_soxr() else 'nein'}")
+    # Offline-Übersetzung der Untertitel (ohne DeepL-Schlüssel)
+    try:
+        import importlib.util as iu
+        have = all(iu.find_spec(m) is not None for m in ("ctranslate2", "sentencepiece"))
+        lines.append(("✓ Offline-Übersetzung der Untertitel installiert" if have else
+                      "– Offline-Übersetzung fehlt – Untertitel bleiben in der Originalsprache, außer mit "
+                      "DeepL-Schlüssel (meist hilft Python 3.12)"))
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Selbsttest] Übersetzung nicht prüfbar: {e}")
+    # Player im Kontrollfenster: Tonausgang und Bildanzeige
+    try:
+        from . import player as PL
+        if PL.sd is None:
+            lines.append("– Ton im Kontrollfenster fehlt (Paket sounddevice) – DubSync_starten.bat neu starten")
+        else:
+            dev = PL.sd.query_devices(kind="output")
+            lines.append(f"✓ Ton im Kontrollfenster: {dev.get('name', 'Standardausgabe')}")
+        if PL.Image is None:
+            lines.append("– Bildanzeige im Kontrollfenster ohne Pillow (langsamer) – DubSync_starten.bat neu starten")
+    except Exception as e:      # noqa: BLE001 – z. B. keine Soundkarte
+        lines.append(f"– Kein Tonausgang für das Kontrollfenster gefunden ({e}) – Bild läuft dann ohne Ton")
+    import sys as _sys
+    v = _sys.version_info
+    pv = f"{v.major}.{v.minor}.{v.micro}"
+    if (v.major, v.minor) in ((3, 11), (3, 12), (3, 13)):
+        lines.append(f"✓ Python {pv}")
+    else:
+        lines.append(f"– Python {pv} – empfohlen ist Python 3.12 (dafür gibt es alle Zusatzpakete fertig)")
     return ok, lines

@@ -1,9 +1,24 @@
 {
-  "version": "1.9.2 Beta",
+  "version": "2.0 Beta",
   "url": "https://github.com/xXMoMoHXx/DubSync/releases",
-  "date": "2026-12-09",
-  "text": "Behoben: MKVs mit Untertiteln aus der Referenz konnten im Player nach wenigen Sekunden hängen bleiben, weil die neue Tonspur als Block weit hinten in der Datei lag. Neu: Prüfung der Verzahnung mit automatischer Reparatur und Menüpunkt „Fertige Datei prüfen und reparieren“ für ältere Dateien.",
+  "date": "2026-12-12",
+  "text": "Großes Update: Kontrollfenster mit eigenem Player und Timeline zum Anschauen und Bearbeiten, gründlichere Übergänge, automatischer Lautstärke-Ausgleich, Einrichtung ganz ohne vorinstalliertes Python, optionale EXE, Infobereich und neues Logo.",
   "changes": {
+    "2.0 Beta": [
+      "Neu: Kontrollfenster mit eigenem Player und Timeline. Vor dem Schreiben den ganzen Film anschauen und anhören (Ergebnis, nur Referenz oder nur die anzupassende Spur – Umschalten mit 1/2/3). Mausrad = zoomen, farbige Spuren zeigen, wo welche Fassung verwendet wird. Kein zusätzliches Programm nötig, das Bild nutzt die Grafikkarte (auch 4K/HDR).",
+      "Neu: Selbst bearbeiten im Kontrollfenster – Übergänge mit der Maus verschieben (rasten an leisen Stellen ein, Alt = frei), Umschalt + ziehen = Ton im Stück verschieben, Rechtsklick = Quelle wählen oder Stück teilen, Strg+Z/Strg+Y. Die Änderungen stehen auch in der Projektdatei.",
+      "Neu: „Alle Übergänge anhören“ – Schnelldurchlauf durch jeden Übergang (N = nächster, M = Stelle markieren).",
+      "Neu: Gründliche Übergangsprüfung. Läuft eine Szene in der anzupassenden Fassung noch weiter, bleibt sie erhalten und der Wechsel kommt auf den Bildschnitt – statt mitten im Satz auf die Referenz umzuschalten.",
+      "Neu: Einstellung „Empfindlichkeit“ (Normal / Tolerant) unter Optionen: wie schnell DubSync die Referenz statt der anzupassenden Fassung nimmt.",
+      "Verbessert: Lautstärke wird robuster gemessen; Pegelsprünge an Übergängen werden automatisch ausgeglichen. Im Kontrollfenster gibt es pro Stück −3 bis +3 dB und „Pegel an allen Übergängen angleichen“.",
+      "Schneller: Große Dateien werden nur einmal gelesen, Tempo-Erkennung und Suche laufen parallel, stille Stellen werden bei der Spracherkennung übersprungen.",
+      "Neu: Einrichtung ohne Vorwissen – Python muss nicht mehr installiert sein. DubSync_starten.bat lädt Python 3.12 bei Bedarf selbst (nur in den DubSync-Ordner), richtet eine unpassende Python-Version (z. B. 3.14) neu ein, fragt nach GPU-Unterstützung und baut auf Wunsch eine eigenständige DubSync.exe. Danach kann alles nicht mehr Benötigte gelöscht werden.",
+      "Schneller: ffmpeg wird über GitHub geladen (mit Fortschritt, Geschwindigkeit und Restzeit) und hat Ersatzquellen.",
+      "Neu: Beim Schließen wahlweise in die Taskleiste oder in den Infobereich verkleinern (wird gespeichert). Windows meldet, wenn alle Aufträge fertig sind.",
+      "Neu: Warnungen, wenn die Übersetzung der Untertitel nicht klappt; der Selbsttest prüft jetzt auch Übersetzung, Python-Version und den Ton im Kontrollfenster.",
+      "Neu: Lern-Daten – nach jedem Kontrollfenster speichert DubSync nur Zahlen (keine Titel, Pfade, Ton oder Bilder) auf deinem PC; ein Fehlerbericht legt sie bei.",
+      "Neu: Logo, Ladefenster und Name „DubSync“."
+    ],
     "1.9.2 Beta": [
       "Behoben: Wurden Untertitel aus der Referenz übernommen, lag die neue Tonspur in der MKV als Block weit hinten in der Datei. Viele Player blieben dann nach wenigen Sekunden hängen. Die Untertitel werden jetzt über eine kleine Zwischendatei eingefügt.",
       "Behoben: Die automatische Zeitstempel-Korrektur aus 1.9.1 konnte denselben Fehler beim Neu-Zusammenfügen wieder erzeugen.",

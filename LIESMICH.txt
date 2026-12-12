@@ -1,4 +1,4 @@
-DubSync by MoMoH – Version 1.9.2 Beta
+DubSync – Version 2.0 Beta
 =====================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -52,8 +52,10 @@ SO ARBEITET DUBSYNC
 VORAUSSETZUNGEN
 ---------------
 - Windows 10 oder 11 (64 Bit)
-- Python 3.12 (empfohlen) von https://www.python.org/downloads/
-  WICHTIG: beim Installieren "Add python.exe to PATH" anhaken.
+- Python muss NICHT vorher installiert sein: Fehlt ein passendes Python (3.11–3.13),
+  lädt DubSync_starten.bat Python 3.12 selbst herunter und legt es nur in den
+  DubSync-Ordner (keine Änderung am System, kein PATH-Eintrag).
+- Kein zusätzlicher Video-Player nötig: Das Kontrollfenster hat einen eigenen Player.
 - Internetverbindung beim ersten Start und beim ersten Gebrauch der Spracherkennung
 - Freier Speicherplatz: ca. 1 GB für Programm und ffmpeg, dazu 0,5–3 GB je nach
   Spracherkennungs-Modell
@@ -63,21 +65,36 @@ INSTALLATION
 ------------
 1. ZIP-Datei entpacken, z. B. nach C:\Tools\ (nicht direkt in "C:\Programme").
 2. DubSync_starten.bat doppelklicken. Beim ersten Start wird automatisch eingerichtet:
-   eigene Python-Umgebung, ffmpeg (ca. 100 MB, mit Fortschrittsbalken) und die
-   Spracherkennung (ca. 200 MB). Danach öffnet sich das Fenster.
+   - Python 3.12, falls kein passendes da ist (ca. 26 MB, mit Fortschrittsbalken,
+     Geschwindigkeit und Restzeit; wird nur in den DubSync-Ordner installiert)
+   - eigene Python-Umgebung und die Spracherkennung (ca. 200 MB)
+   - ffmpeg (ca. 100 MB, mit Fortschrittsbalken)
+   Dabei wird zweimal nachgefragt:
+   - Nur bei NVIDIA-Grafikkarte: "GPU-Unterstützung installieren?" (ca. 1 GB, macht die
+     Spracherkennung um ein Vielfaches schneller). J = ja, N = nie wieder fragen,
+     S = beim nächsten Start noch einmal fragen.
+   - "EXE bauen?" – erzeugt "DubSync.exe" (mit eigenem Icon und Ladefenster), die ganz
+     ohne Python startet
+     (dauert ca. 5–10 Minuten). Danach wird gefragt, ob alles nicht mehr Benötigte
+     gelöscht werden soll (Python, Quellcode, Hilfsskripte). Bei "Ja" bleiben im Ordner
+     nur die EXE und ihre Dateien (_internal, ffmpeg, modelle, cuda, Anleitung) – ab dann
+     DubSync einfach mit der EXE starten. Bei "Nein" liegt die EXE vollständig im Ordner
+     "exe_bau\dist\DubSync" und die Python-Fassung bleibt nutzbar.
+   Danach öffnet sich das Fenster.
 3. Falls Windows "Der Computer wurde durch Windows geschützt" meldet:
    "Weitere Informationen" → "Trotzdem ausführen".
 4. Empfohlen: Menü Hilfe → Selbsttest. DubSync erzeugt einen kurzen Testfilm und prüft
    in ca. 30 Sekunden, ob alles richtig funktioniert (Ton und Bildabgleich).
 
 Optional:
-- GPU_Unterstuetzung_installieren.bat – nur für NVIDIA-Grafikkarten (ca. 1 GB).
-- EXE_bauen.bat – erzeugt "dist\DubSync by MoMoH\DubSync by MoMoH.exe", die auch ohne
-  Python läuft. Immer den ganzen Ordner "dist\DubSync by MoMoH" mitnehmen.
+- GPU_Unterstuetzung_installieren.bat – GPU-Unterstützung nachträglich installieren
+  (nur NVIDIA, nur solange die Python-Fassung noch da ist).
+- Eine Frage wieder stellen lassen: im Ordner .venv die Datei gpu_gefragt.txt bzw.
+  exe_gefragt.txt löschen und DubSync_starten.bat erneut starten.
 
 Neue Version: neben die alte entpacken (gleicher übergeordneter Ordner) und
-DubSync_starten.bat ausführen. ffmpeg und geladene Modelle werden übernommen, die
-Einstellungen bleiben erhalten.
+DubSync_starten.bat ausführen. ffmpeg und geladene Modelle werden übernommen (auch aus
+einem aufgeräumten EXE-Ordner), die Einstellungen bleiben erhalten.
 
 
 BEDIENUNG
@@ -154,6 +171,56 @@ sicher entscheiden kann, wird ein Prüfpunkt mit Befund und Vorschlag:
    Abschnitt passt nicht      Bild (und Ton) passen nicht – evtl. bessere Stelle gefunden
    Sehr weit entfernt         Zuordnung weit weg von der Umgebung und nicht eindeutig
    Doppelt verwendet          derselbe Teil würde zweimal eingesetzt
+KONTROLLFENSTER (neu in 2.0)
+Vor dem Schreiben öffnet sich das Kontrollfenster:
+- Eigener Player (kein zusätzliches Programm nötig): Bild der Referenz mit dem zusammengesetzten Ton.
+  Das Bild nutzt die Grafikkarte, HDR-Filme werden in normale Farben umgerechnet, und
+  es wächst mit dem Fenster (bis 1280 Pixel breit). Tasten 1/2/3 oder ein Klick
+  auf die Zeile "Ergebnis", "… (ganze Spur)" schalten an derselben Stelle um: nur das
+  Ergebnis / nur die Referenz / nur die anzupassende Spur (mit dem Versatz, der in der
+  Zeile gezeigt wird). Leertaste = Abspielen/Pause, Pfeiltasten = 5 s springen.
+- Die Vorschau entsteht im Hintergrund: Das Fenster bleibt bedienbar, auch während
+  nach einer Änderung oder "Rückgängig" der Ton neu zusammengesetzt wird.
+- Timeline: Mausrad = zoomen, ziehen = verschieben, Klick = hinspringen.
+  Farben: Blau = anzupassende Spur, Hellblau = gedehnt/verschoben/geändert,
+  Rot = Referenz, Gelb = Stille. Darunter Sicherheit (grün/gelb/rot) und die
+  Übersicht über den ganzen Film. Die kompletten Spuren beider Fassungen sind immer zu
+  sehen; die deutsche zeigt jedes Stück dort, wo es im Ergebnis landet (Lücke = dort
+  fehlt Deutsch). Zum Bearbeiten der ganzen Spuren hineinzoomen (unter 1½ Minuten).
+- Kante eines Stücks ziehen: das Stück wird länger, der Nachbar kürzer. Die Kante
+  rastet an der leisesten Stelle ein, mit gedrückter Alt-Taste geht es frei.
+- Umschalt + ziehen: den Ton innerhalb eines Stücks früher/später schieben.
+- Rechtsklick: Quelle wählen (anzupassende Spur / Referenz / Stille), Stück teilen.
+- "Alle kleinen Referenz-Stücke (unter 3 s) auf …": schnell alles zurück auf die
+  anzupassende Spur. Strg+Z / Strg+Y = rückgängig / wiederholen.
+- "Übernehmen und schreiben" erstellt die Datei. Die Änderungen stehen auch in der
+  Projektdatei.
+
+SCHLIESSEN, TASKLEISTE UND INFOBEREICH (neu in 2.0)
+Beim ersten Klick auf das X fragt DubSync, was passieren soll:
+- In die Taskleiste verkleinern
+- In den Infobereich verkleinern (Symbol unten rechts neben der Uhr; Doppelklick oder
+  Rechtsklick → "DubSync öffnen" holt das Fenster zurück, Rechtsklick → "Beenden")
+- DubSync beenden
+Die Wahl wird gespeichert. Ändern: "3. Optionen" → "Beim Schließen (X)".
+"Datei → Beenden" beendet DubSync immer. Läuft DubSync verkleinert weiter, meldet
+Windows, wenn alle Aufträge fertig sind (mit Ampel), und das Fenster kommt von selbst
+zurück, sobald eine Entscheidung nötig ist (z. B. das Kontrollfenster).
+
+LERN-DATEN (neu in 2.0)
+Nach jedem Kontrollfenster speichert DubSync einen kleinen Datensatz auf deinem PC
+(%APPDATA%\DubSync by MoMoH\lerndaten). Er enthält NUR Zahlen: Messwerte, DubSyncs
+Entscheidung und was du daraus gemacht hast – keine Titel, Pfade, Ton oder Bild. Es wird
+nichts gesendet. Ein Fehlerbericht legt die neuesten Datensätze bei; sie helfen, DubSync
+zu verbessern.
+
+EMPFINDLICHKEIT (neu in 2.0)
+Ohne TV-Aufnahme setzt DubSync Referenz-Ton nur noch ein, wenn wirklich etwas fehlt:
+Zeigt das Bild, dass die Szene in der anzupassenden Fassung vorhanden ist, bleibt deren
+Ton (der Sprung kommt an eine leise Stelle). Sehr kurze Lücken werden immer so
+geschlossen. "Tolerant" ist für alte Filme mit schwankender Geschwindigkeit oder ganz
+anderer Abmischung: Es werden längere Lücken geschlossen und schwächere Beweise genügen.
+
 Ohne Prüf-Fenster gilt der Vorschlag. Außerdem markiert DubSync Übergänge mit hörbarem
 Pegelsprung und meldet Teile der anzupassenden Fassung, die nirgends verwendet werden
 (meist Szenen, die es nur in dieser Fassung gibt).
@@ -254,13 +321,17 @@ BEKANNTE GRENZEN
 
 HÄUFIGE PROBLEME
 ----------------
-- "Python wurde nicht gefunden": Python 3.12 installieren und "Add python.exe to PATH"
-  anhaken, dann DubSync_starten.bat erneut ausführen.
+- "Python konnte weder gefunden noch automatisch eingerichtet werden": Internetverbindung
+  prüfen und DubSync_starten.bat erneut ausführen. Notfalls Python 3.12 von
+  https://www.python.org/downloads/ selbst installieren ("Add python.exe to PATH" anhaken).
+- Läuft DubSync mit einer unpassenden Python-Version (z. B. 3.14), richtet
+  DubSync_starten.bat die Umgebung beim nächsten Start selbst mit Python 3.12 neu ein.
 - "Whisper nicht installiert" (rot im Reiter Sprache & Untertitel): DubSync läuft trotzdem,
   nur ohne eigene Untertitel und mit einfacher Pausenerkennung. Meist hilft Python 3.12.
   Danach die Datei .venv\sprache_fehlgeschlagen.txt löschen und neu starten.
 - NVIDIA-Karte wird nicht genutzt ("cublas64_12.dll not found"):
-  GPU_Unterstuetzung_installieren.bat ausführen (bei der EXE danach EXE_bauen.bat neu).
+  GPU_Unterstuetzung_installieren.bat ausführen. Bei einer aufgeräumten EXE: neue ZIP
+  daneben entpacken, DubSync_starten.bat starten und die GPU-Frage mit J beantworten.
 - ffmpeg-Download klappt nicht: ffmpeg.exe und ffprobe.exe von
   https://www.gyan.dev/ffmpeg/builds/ laden und in den Ordner ffmpeg\bin legen.
 - Selbsttest nicht bestanden: Fehlerbericht erstellen und im Forum melden.

@@ -3,6 +3,6 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dubsync.gui import main  # noqa: E402
+from dubsync.launcher import main  # noqa: E402
 
 main()

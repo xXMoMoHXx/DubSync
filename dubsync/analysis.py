@@ -11,6 +11,8 @@ Ablauf:
 """
 from fractions import Fraction
 
+import os
+
 import numpy as np
 
 from . import ff
@@ -157,27 +159,55 @@ def _chunk(CE, e):
     return Ec
 
 
-def detect_tempo(CE, CG, maxshift, log):
+def _workers():
+    return max(1, min(16, (os.cpu_count() or 2) - 1))
+
+
+def detect_tempo(CE, CG, maxshift, log, hint=None):
+    """Tempo-Unterschied finden. hint: Verhältnis der Bildraten (anzupassend / Referenz) aus den Dateien –
+    dieser Kandidat und seine nahen Nachbarn werden zuerst geprüft; liegt er klar vorn, entfallen die übrigen.
+    Die 40 Messstellen je Kandidat laufen parallel auf allen Prozessorkernen."""
+    from concurrent.futures import ThreadPoolExecutor
     nE = CE.shape[1]
     positions = np.linspace(CHUNK, max(CHUNK, nE - 2 * CHUNK), 40).astype(int)
+    cands = list(TEMPO_CANDIDATES)
+    hint_r = None
+    if hint:
+        best = min(cands, key=lambda c: abs(float(c[0]) / float(hint) - 1))
+        if abs(float(best[0]) / float(hint) - 1) < 0.0005 and best[0] != 1:
+            hint_r = best[0]
+            near = [c for c in cands if c[0] != 1 and abs(float(c[0]) / float(hint_r) - 1) < 0.005]
+            cands = [c for c in cands if c[0] == 1] + sorted(near, key=lambda c: c[0] != hint_r) + \
+                [c for c in cands if c[0] != 1 and c not in near]
+            ff.dbg(f"[Tempo] Bildraten deuten auf {float(hint_r):.6f} – wird zuerst geprüft")
     scores = []
-    for r, name in TEMPO_CANDIDATES:
-        G = CG if r == 1 else _resample_feat(CG, float(r))
-        vals = []
-        for e in positions:
-            Ec = _chunk(CE, e)
-            if Ec is None:
-                continue
-            res = ncc_search(Ec, G, e - maxshift, e + maxshift)
-            if res:
-                vals.append(res[1])
+
+    def one(G, e):
+        Ec = _chunk(CE, e)
+        if Ec is None or ff.CANCEL.is_set():
+            return None
+        res = ncc_search(Ec, G, e - maxshift, e + maxshift)
+        return res[1] if res else None
+
+    with ThreadPoolExecutor(_workers()) as ex:
+        for r, name in cands:
+            G = CG if r == 1 else _resample_feat(CG, float(r))
+            vals = [v for v in ex.map(lambda e: one(G, e), positions) if v is not None]
             if ff.CANCEL.is_set():
                 raise ff.Cancelled()
-        sc = float(np.mean(sorted(vals)[len(vals) // 4:])) if vals else 0
-        scores.append((sc, r, name))
-        ff.dbg(f"[Tempo] Kandidat {float(r):.6f} ({name}): Wert {sc:.3f} aus {len(vals)} Proben")
-        if r == 1 and sc > 0.6:  # eindeutig kein Tempounterschied
-            break
+            sc = float(np.mean(sorted(vals)[len(vals) // 4:])) if vals else 0
+            scores.append((sc, r, name))
+            ff.dbg(f"[Tempo] Kandidat {float(r):.6f} ({name}): Wert {sc:.3f} aus {len(vals)} Proben")
+            if r == 1 and sc > 0.6:  # eindeutig kein Tempounterschied
+                break
+            if hint_r is not None and r != 1:
+                base = next(s_ for s_ in scores if s_[1] == 1)[0]
+                done_near = all(any(x[1] == c[0] for x in scores) for c in cands
+                                if c[0] != 1 and abs(float(c[0]) / float(hint_r) - 1) < 0.005)
+                top = max(scores, key=lambda s_: s_[0])
+                if done_near and top[1] != 1 and top[0] >= 0.4 and top[0] >= base + 0.12:
+                    ff.dbg("[Tempo] Kandidat aus den Bildraten liegt klar vorn – übrige Kandidaten entfallen")
+                    break
     scores.sort(key=lambda s: -s[0])
     sc, r, name = scores[0]
     base = next(s for s in scores if s[1] == 1)[0]
@@ -225,42 +255,68 @@ class GlobalSearch:
 
 
 def coarse_offsets(CE, CG, maxshift, progress, reorder=False):
+    """Versatzkurve: jeder Abschnitt der Referenz wird in der anzupassenden Spur gesucht.
+    Die Abschnitte werden in Blöcken parallel auf allen Prozessorkernen gerechnet; innerhalb eines Blocks
+    wird zuerst nahe beim vorigen Treffer gesucht (schnell), sonst im ganzen Suchbereich."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
     nE = CE.shape[1]
-    res = []
-    prev = None
     gsearch = GlobalSearch(CG) if reorder else None
     starts = list(range(0, max(1, nE - CHUNK + 1), STEP))
-    for i, e in enumerate(starts):
-        if ff.CANCEL.is_set():
-            raise ff.Cancelled()
-        Ec = _chunk(CE, e)
-        if Ec is None:
-            res.append((e, None, 0.0))
-            continue
-        found = None
-        if prev is not None:
-            r = ncc_search(Ec, CG, e + prev - 1500, e + prev + 1500)
-            if r and r[1] >= THR + 0.1:
-                found = r
-        if found is None:
-            found = ncc_search(Ec, CG, e - maxshift, e + maxshift)
-            if gsearch is not None and (found is None or found[1] < THR + 0.1):
-                g = gsearch.search(Ec)
-                if g and (found is None or g[1] > found[1] + 0.05):
-                    ff.dbg(f"[Versatz] EN {e / FPS:.1f} s: Treffer außerhalb des Suchbereichs (ganzer Film): "
-                           f"DE {g[0] / FPS:.1f} s, Korrelation {g[1]:.3f}")
-                    found = g
-        if found:
-            d = found[0] - e
-            res.append((e, d, found[1]))
-            ff.dbg(f"[Versatz] EN {e / FPS:8.1f} s → DE {found[0] / FPS:8.1f} s  Versatz {d / FPS:+9.2f} s  "
-                   f"Korrelation {found[1]:.3f}{'' if found[1] >= THR else '  (verworfen)'}")
-            if found[1] >= THR + 0.1:
-                prev = d
-        else:
-            res.append((e, None, 0.0))
-        if i % 20 == 0:
-            progress(i / len(starts))
+    blk = 25
+    blocks = [starts[i:i + blk] for i in range(0, len(starts), blk)]
+    done = [0]
+    lock = threading.Lock()
+
+    def run_block(bl):
+        out, prev = [], None
+        for e in bl:
+            if ff.CANCEL.is_set():
+                return out
+            Ec = _chunk(CE, e)
+            if Ec is None:
+                out.append((e, None, 0.0, None))
+                continue
+            found, note = None, None
+            if prev is not None:
+                r = ncc_search(Ec, CG, e + prev - 1500, e + prev + 1500)
+                if r and r[1] >= THR + 0.1:
+                    found = r
+            if found is None:
+                found = ncc_search(Ec, CG, e - maxshift, e + maxshift)
+                if gsearch is not None and (found is None or found[1] < THR + 0.1):
+                    g = gsearch.search(Ec)
+                    if g and (found is None or g[1] > found[1] + 0.05):
+                        note = (f"[Versatz] EN {e / FPS:.1f} s: Treffer außerhalb des Suchbereichs (ganzer Film): "
+                                f"DE {g[0] / FPS:.1f} s, Korrelation {g[1]:.3f}")
+                        found = g
+            if found:
+                d = found[0] - e
+                out.append((e, d, found[1], note, found[0]))
+                if found[1] >= THR + 0.1:
+                    prev = d
+            else:
+                out.append((e, None, 0.0, note))
+        with lock:
+            done[0] += len(bl)
+        return out
+
+    res = []
+    with ThreadPoolExecutor(_workers()) as ex:
+        futs = [ex.submit(run_block, bl) for bl in blocks]
+        for f in futs:
+            part = f.result()
+            if ff.CANCEL.is_set():
+                raise ff.Cancelled()
+            for item in part:
+                e, d, c, note = item[:4]
+                if note:
+                    ff.dbg(note)
+                if d is not None:
+                    ff.dbg(f"[Versatz] EN {e / FPS:8.1f} s → DE {item[4] / FPS:8.1f} s  Versatz {d / FPS:+9.2f} s  "
+                           f"Korrelation {c:.3f}{'' if c >= THR else '  (verworfen)'}")
+                res.append((e, d, c))
+            progress(done[0] / max(1, len(starts)))
     return res
 
 

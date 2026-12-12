@@ -11,7 +11,7 @@ from .version import VERSION
 
 
 def system_info():
-    lines = [f"DubSync by MoMoH {VERSION}", f"Zeit: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+    lines = [f"DubSync {VERSION}", f"Zeit: {time.strftime('%Y-%m-%d %H:%M:%S')}",
              f"System: {platform.platform()}", f"Python: {sys.version.split()[0]} ({platform.architecture()[0]})",
              f"EXE-Version: {bool(getattr(sys, 'frozen', False))}", f"CPU-Threads: {os.cpu_count()}"]
     try:
@@ -61,8 +61,8 @@ def make_zip(path, log_text, settings=None, files=()):
                             if isinstance(j, dict) and isinstance(j.get("job"), dict):
                                 j["job"].pop("deepl_key", None)
                             txt = json.dumps(j, ensure_ascii=False, indent=1)
-                        except Exception:
-                            pass
+                        except Exception as e:      # noqa: BLE001
+                            ff.dbg(f"[Hinweis] bugreport:64 ignoriert: {e}")
                     z.writestr(os.path.basename(f), ff.anon(txt))
                 except UnicodeDecodeError:
                     pass

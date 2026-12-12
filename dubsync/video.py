@@ -58,8 +58,9 @@ def fingerprints(path, info, progress=None, hw=True):
     if crop and crop[0] > 16 and crop[1] > 16:
         flt.append(f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}")
     flt += [f"scale={W}:{H}:flags=area", "format=gray"]
+    # -skip_loop_filter: Glättungsstufe des Dekoders auslassen (schneller; für die winzigen Fingerabdrücke egal)
     cmd = [ff.FFMPEG, "-v", "error", "-nostdin"] + (["-hwaccel", "auto"] if hw else []) + \
-          ["-i", path, "-map", f"0:V:{v['rel']}", "-an", "-sn", "-dn", "-vf", ",".join(flt),
+          ["-skip_loop_filter", "all", "-i", path, "-map", f"0:V:{v['rel']}", "-an", "-sn", "-dn", "-vf", ",".join(flt),
            "-f", "rawvideo", "pipe:1"]
     ff.dbg(f"[Bild] {ff.cmd_str(cmd)}")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)

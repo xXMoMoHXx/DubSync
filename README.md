@@ -1,4 +1,6 @@
-# DubSync by MoMoH
+# DubSync
+
+<img src="dubsync/res/icon_256.png" width="96" align="right" alt="DubSync-Logo">
 
 **Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.**
 
@@ -11,6 +13,20 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 ## Download
 
 👉 **[Neueste Version herunterladen](https://github.com/xXMoMoHXx/DubSync/releases)** (ZIP unter „Assets“)
+
+## Neu in 2.0
+
+- **Kontrollfenster mit Player und Timeline:** Vor dem Schreiben den ganzen Film anschauen und anhören – mit eigenem Player (kein zusätzliches Programm nötig, Grafikkarte, auch 4K/HDR). Die Timeline zeigt farbig, wo welche Fassung verwendet wird, dazu Vorschaubilder, Wellenformen und beide kompletten Spuren. Mausrad = zoomen
+- **Selbst bearbeiten:** Übergänge mit der Maus verschieben (rastet an leisen Stellen ein), Ton innerhalb eines Stücks verschieben, Quelle per Rechtsklick wählen, Stücke teilen, Rückgängig/Wiederholen – Änderungen landen auch in der Projektdatei
+- **„Alle Übergänge anhören“:** Schnelldurchlauf durch jeden Übergang (N = nächster, M = markieren)
+- **Gründliche Übergangsprüfung:** Läuft eine Szene in der anzupassenden Fassung weiter, bleibt sie erhalten – der Wechsel kommt auf den Bildschnitt statt mitten in einen Satz
+- **Empfindlichkeit** (Normal / Tolerant): wie schnell die Referenz statt der anzupassenden Fassung genommen wird
+- **Lautstärke:** robustere Messung, Pegelsprünge an Übergängen werden automatisch ausgeglichen; im Kontrollfenster pro Stück einstellbar
+- **Schneller:** große Dateien werden nur einmal gelesen, Tempo-Erkennung und Suche laufen parallel
+- **Einrichtung ohne Vorwissen:** Python muss nicht installiert sein – die Startdatei lädt es bei Bedarf selbst (nur in den DubSync-Ordner), fragt nach GPU-Unterstützung und baut auf Wunsch eine eigenständige `DubSync.exe`
+- **ffmpeg** wird über GitHub geladen (deutlich schneller), mit Ersatzquellen
+- **Infobereich:** Beim Schließen wahlweise in Taskleiste oder Infobereich verkleinern; Windows-Meldung, wenn alle Aufträge fertig sind
+- **Neues Logo und Ladefenster**
 
 ## Funktionen
 
@@ -42,13 +58,14 @@ Musik und Geräusche sind in beiden Sprachfassungen fast immer identisch – nur
 
 ## Installation
 
-Voraussetzungen: **Windows 10/11 (64 Bit)** und **[Python 3.12](https://www.python.org/downloads/)** – beim Installieren „Add python.exe to PATH“ anhaken.
+Voraussetzung: **Windows 10/11 (64 Bit)**. Python muss nicht vorher installiert sein.
 
 1. ZIP aus den [Releases](https://github.com/xXMoMoHXx/DubSync/releases) entpacken (z. B. nach `C:\Tools\`)
-2. `DubSync_starten.bat` doppelklicken – beim ersten Start werden ffmpeg und die Spracherkennung automatisch eingerichtet
+2. `DubSync_starten.bat` doppelklicken. Beim ersten Start wird automatisch eingerichtet:
+   - Python 3.12, falls kein passendes vorhanden ist (nur in den DubSync-Ordner, mit Fortschrittsanzeige)
+   - Spracherkennung und ffmpeg
+   - auf Nachfrage: GPU-Unterstützung (nur NVIDIA) und eine eigenständige `DubSync.exe` – danach kann alles nicht mehr Benötigte gelöscht werden
 3. Empfohlen: Menü **Hilfe → Selbsttest**
-
-Optional: `GPU_Unterstuetzung_installieren.bat` (NVIDIA) · `EXE_bauen.bat` (eigenständige .exe ohne Python)
 
 Ausführliche Anleitung: [LIESMICH.txt](LIESMICH.txt)
 

@@ -90,7 +90,7 @@ def has_soxr():
     if _SOXR is None:
         try:
             out = subprocess.run([FFMPEG, "-hide_banner", "-buildconf"], capture_output=True,
-                                 text=True, **_POPEN_KW).stdout
+                                 text=True, check=False, **_POPEN_KW).stdout
             _SOXR = "libsoxr" in out
         except Exception:
             _SOXR = False
@@ -108,7 +108,7 @@ def run(cmd, check=True):
     t0 = _t.time()
     dbg(f"[ffmpeg] {cmd_str(cmd)}")
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       **_POPEN_KW)
+                       check=False, **_POPEN_KW)
     dbg(f"[ffmpeg] fertig, Rückgabe {p.returncode}, {_t.time() - t0:.2f} s"
         + (f"\n{p.stderr.strip()[-800:]}" if p.stderr.strip() else ""))
     if check and p.returncode != 0:
@@ -255,7 +255,28 @@ def describe_sub(s):
 # ---------------------------------------------------------------------------
 # Sequentielles Lesen
 # ---------------------------------------------------------------------------
-def decode_cmd(path, a_rel, sr, layout=None, mono=False, pre_filters=()):
+# Kopien der Tonspuren in kleinen Zwischendateien: (Pfad, Spur) -> Zwischendatei.
+# Die großen Videodateien werden so nur einmal gelesen; alle weiteren Durchgänge lesen die kleine Kopie.
+AUDIO_CACHE = {}
+
+
+def _cache_key(path, a_rel):
+    return (os.path.normcase(os.path.abspath(path)), int(a_rel))
+
+
+def cached_audio(path, a_rel):
+    """(Pfad, Spur) der kleinen Kopie, falls vorhanden – sonst das Original."""
+    c = AUDIO_CACHE.get(_cache_key(path, a_rel))
+    if c and os.path.exists(c):
+        return c, 0
+    return path, a_rel
+
+
+def decode_cmd(path, a_rel, sr, layout=None, mono=False, pre_filters=(), copy_to=None):
+    """ffmpeg-Befehl zum Dekodieren. copy_to: im selben Durchgang die Tonspur unverändert in diese
+    (kleine) Datei kopieren – danach liest DubSync nur noch die Kopie."""
+    if copy_to is None:
+        path, a_rel = cached_audio(path, a_rel)
     filters = list(pre_filters) + [resample_filter(sr)]
     if mono:
         filters.append("aformat=sample_fmts=flt:channel_layouts=mono")
@@ -263,8 +284,10 @@ def decode_cmd(path, a_rel, sr, layout=None, mono=False, pre_filters=()):
         filters.append(f"aformat=sample_fmts=flt:channel_layouts={layout}")
     else:
         filters.append("aformat=sample_fmts=flt")
-    return [FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", f"0:a:{a_rel}", "-vn", "-sn", "-dn",
-            "-af", ",".join(filters), "-f", "f32le", "pipe:1"]
+    cmd = [FFMPEG, "-v", "error", "-nostdin", "-i", path]
+    if copy_to is not None:
+        cmd += ["-y", "-map", f"0:a:{a_rel}", "-vn", "-sn", "-dn", "-c:a", "copy", "-f", "matroska", copy_to]
+    return cmd + ["-map", f"0:a:{a_rel}", "-vn", "-sn", "-dn", "-af", ",".join(filters), "-f", "f32le", "pipe:1"]
 
 
 class PCMStream:
@@ -382,8 +405,35 @@ class SeekStream:
         self.s.close()
 
 
-def read_all_mono(path, a_rel, sr, pre_filters=(), expected_dur=None, progress=None):
-    cmd = decode_cmd(path, a_rel, sr, mono=True, pre_filters=pre_filters)
+def _copy_is_exact(path, a_rel, copy, secs=10):
+    """Liefert die Kopie Sample für Sample denselben Ton wie das Original? (Bei MP3/AAC kann beim Kopieren
+    die Encoder-Verzögerung verloren gehen – dann wird die Kopie nicht benutzt.)"""
+    def head(p, rel):
+        cmd = [FFMPEG, "-v", "error", "-nostdin", "-i", p, "-map", f"0:a:{rel}", "-vn", "-sn", "-dn",
+               "-t", str(secs), "-f", "f32le", "pipe:1"]
+        r = subprocess.run(cmd, capture_output=True, check=False, **_POPEN_KW)
+        return np.frombuffer(r.stdout, np.float32) if r.returncode == 0 else None
+    try:
+        a, b = head(path, a_rel), head(copy, 0)
+        ok = a is not None and b is not None and len(a) > 0 and len(a) == len(b) and np.array_equal(a, b)
+    except Exception as e:      # noqa: BLE001
+        dbg(f"[Lesen] Vergleich Kopie/Original nicht möglich: {e}")
+        ok = False
+    if not ok:
+        dbg(f"[Lesen] Kopie von {os.path.basename(path)} a:{a_rel} weicht am Anfang ab (z. B. MP3/AAC-Verzögerung) "
+            "– weitere Durchgänge lesen das Original")
+        try:
+            os.remove(copy)
+        except OSError:
+            pass
+    return ok
+
+
+def read_all_mono(path, a_rel, sr, pre_filters=(), expected_dur=None, progress=None, copy_to=None):
+    """Ganze Spur als Mono lesen. copy_to: dabei eine Kopie der Tonspur anlegen (siehe AUDIO_CACHE)."""
+    if copy_to is not None and cached_audio(path, a_rel)[0] != path:
+        copy_to = None                       # Kopie gibt es schon
+    cmd = decode_cmd(path, a_rel, sr, mono=True, pre_filters=pre_filters, copy_to=copy_to)
     st = PCMStream(cmd, 1, 1)
     parts = []
     total = 0
@@ -403,4 +453,11 @@ def read_all_mono(path, a_rel, sr, pre_filters=(), expected_dur=None, progress=N
         raise RuntimeError(f"Konnte keine Tondaten aus {os.path.basename(path)} lesen.\n{err}")
     dbg(f"[Lesen] {os.path.basename(path)} Spur a:{a_rel}: {total} Samples @ {sr} Hz = {total / sr:.3f} s"
         + (f" (Filter: {', '.join(pre_filters)})" if pre_filters else ""))
+    if copy_to is not None:
+        if os.path.exists(copy_to) and os.path.getsize(copy_to) > 0 and _copy_is_exact(path, a_rel, copy_to):
+            AUDIO_CACHE[_cache_key(path, a_rel)] = copy_to
+            dbg(f"[Lesen] Kopie der Tonspur für weitere Durchgänge: {os.path.basename(copy_to)} "
+                f"({os.path.getsize(copy_to) / 1e6:.0f} MB)")
+        else:
+            dbg("[Lesen] Kopie der Tonspur fehlt – weitere Durchgänge lesen das Original")
     return np.concatenate(parts)
