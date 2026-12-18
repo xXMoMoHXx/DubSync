@@ -1,5 +1,6 @@
 """Gesamtablauf eines Auftrags: Analyse -> Feinabgleich -> Zusammenbau -> Ausgabe."""
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -41,6 +42,10 @@ class Job:
     ts_gapfill: bool = True      # MPEG-TS: Lücken laut Zeitstempel auffüllen
     keep_pitch: bool = False
     mux_mkv: bool = True
+    audio_copy: bool = False      # bei MKV zusätzlich die Tonspur als eigene Datei in den Zielordner („Beides“)
+    parts_mode: str = "none"      # Teile ausgeben: none | list (EDL+OTIO) | exact | fast (dazu Einzeldateien)
+    fanedit: bool = False        # zusätzlich Schnittliste in der Schnittfolge der anzupassenden Fassung
+    upmix: bool = False          # Stereo-Stellen der Referenz auf 5.1/7.1 verteilen
     video_path: str = ""         # "" = englische Quelle
     keep_orig: bool = True
     default_audio: int = 0       # 0 = neue Spur, n = n-te Original-Tonspur
@@ -95,21 +100,45 @@ def en_pre(job):
     return [TS_FIX] if getattr(job, "_en_ts", False) else []
 
 
+def upmix_filter(src_ch, C):
+    """Stereo/Mono-Stellen der Referenz auf 5.1/7.1 verteilen: Sprache (Mitte) in den Center, Raumanteil
+    (Differenz L−R, ohne Sprache) nach hinten, kein LFE. Ohne Filter würde ffmpeg Stereo nur auf vorne
+    links/rechts legen – Center und hinten blieben an diesen Stellen stumm."""
+    if C < 6 or src_ch > 2:
+        return []
+    if src_ch == 1:
+        return ["pan=5.1|FC=c0" if C == 6 else "pan=7.1|FC=c0"]
+    base = "FL=0.6*c0|FR=0.6*c1|FC=0.5*c0+0.5*c1|LFE=0*c0|BL=0.35*c0-0.35*c1|BR=0.35*c1-0.35*c0"
+    if C == 6:
+        return ["pan=5.1|" + base]
+    return ["pan=7.1|" + base + "|SL=0.35*c0-0.35*c1|SR=0.35*c1-0.35*c0"]
+
+
+def en_out(job, ea, C):
+    """Filter für die Referenz, wenn sie in die fertige Spur kommt (mit Kanal-Verteilung auf Wunsch)."""
+    return en_pre(job) + (upmix_filter(ea["channels"], C) if getattr(job, "upmix", False) else [])
+
+
 def de_pre(job, r, da):
     return ([TS_FIX] if getattr(job, "_de_ts", False) else []) + A.tempo_filters(r, da["sample_rate"],
                                                                                    job.keep_pitch)
 
 
+def same_lang(job):
+    """Zwei Fassungen derselben Sprache (z. B. Kinofassung mit alter Synchro + Director's Cut mit neuer)."""
+    return job.ref_lang == job.adj_lang
+
+
 def RN(job):
-    return TR.lang_name(job.ref_lang)
+    return TR.lang_name(job.ref_lang) + (" (Referenz)" if same_lang(job) else "")
 
 
 def AN(job):
-    return TR.lang_name(job.adj_lang)
+    return TR.lang_name(job.adj_lang) + (" (anzupassen)" if same_lang(job) else "")
 
 
 def track_title(job):
-    return job.track_title.strip() or f"{AN(job)} (angepasst)"
+    return job.track_title.strip() or f"{TR.lang_name(job.adj_lang)} (angepasst)"
 
 
 def safe_name(name):
@@ -136,10 +165,11 @@ STEP_NAMES = {
     "subs": "Untertitel erstellen",
     "build": "Neue Tonspur zusammensetzen und kodieren",
     "mux": "MKV erstellen",
+    "parts": "Teile und Schnittlisten ausgeben",
     "review": "Kontrolle vor dem Schreiben",
 }
 STEP_WEIGHTS = {"check": 6, "verify": 6, "vid": 14, "review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
-                "build": 38, "mux": 5}
+                "build": 38, "mux": 5, "parts": 4}
 
 
 class Tracker:
@@ -649,7 +679,7 @@ def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=
                 store[which][key] = integrated_loudness(data, SR)
         return h
 
-    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler_for("en"),
+    _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req, handler_for("en"),
                   T.part(0, 0.5, f"Referenz ({RN(job)}): Messpunkte"))
     _snippet_pass(job.de_path, da["rel"], de_flt, SR, layout, C, de_req, handler_for("de"),
                   T.part(0.5, 1, f"Anzupassende Spur ({AN(job)}): Messpunkte"))
@@ -963,7 +993,7 @@ def _detect_errors(job, ea, da, res, SR, layout, C, log, T, warns):
                 en_req.append((int(round(ws * SR)), int((we - ws) * SR), ("st", k, n)))
                 de_req.append((x["gs0"], int((we - ws + hi - lo) * SR), ("st", k, n)))
         store = {"en": {}, "de": {}}
-        _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req,
+        _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req,
                       lambda key, d_: store["en"].__setitem__(key, d_), T.part(0.1, 0.4, "Referenz lesen"))
         _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req,
                       lambda key, d_: store["de"].__setitem__(key, d_), T.part(0.4, 0.7, "Anzupassende Spur lesen"))
@@ -1066,6 +1096,8 @@ def _detect_errors(job, ea, da, res, SR, layout, C, log, T, warns):
 # ---------------------------------------------------------------------------
 QUIET_DB = -50.0   # Referenz gilt hier als still (dann darf eine Lücke still bleiben)
 SOFT_MAX = 0.2     # s: so kleine Ton-Sprünge ohne Bild-Schnitt werden ohne Referenz-Ton überbrückt
+TINY_LOSS = 0.1    # s: TV-Aufnahme („übernehmen“): so kleine Fehlstücke überbrückt die eigene Spur (unhörbar)
+SPEECH_GAP = 0.08  # s: kürzere Lücken zwischen Wörtern zählen nicht als Sprechpause
 
 
 def ref_quiet(res, a, b, pad=0.15):
@@ -1107,7 +1139,8 @@ def _segments_sec(res, err_mode="keep"):
             key = "pre" if k == 0 else plan[k - 1]["bid_out"]
             if p.get("kind_in") == "loss":
                 err = p["err"]
-                if res.get("edit_mode") and st - t <= SOFT_MAX and segs and segs[-1]["src"] == "de":
+                tiny = err_mode == "keep" and st - t <= TINY_LOSS      # TV-Aufnahme: winziger Fehlfetzen
+                if (res.get("edit_mode") and st - t <= SOFT_MAX or tiny) and segs and segs[-1]["src"] == "de":
                     # kleiner Aussetzer der Datei (kein Schnitt): deutsche Spur kurz weiterführen statt
                     # Referenz-Ton einzusetzen (wiederholt höchstens ein paar Millisekunden, weich überblendet)
                     segs[-1]["b"] = st
@@ -1315,7 +1348,9 @@ def _best_cut(lo, hi, t0, ivG, ivE):
     best = None
     for t in grid:
         cg, ce = _clear(ivG, t), _clear(ivE, t)
-        c = (10 if cg == 0 else 0) + (5 if ce == 0 else 0) + 0.5 * abs(t - t0) \
+        # eine Lücke zwischen zwei Wörtern ist keine Pause: dort zu wechseln hieße, mitten im Satz die
+        # Sprache zu wechseln (z. B. Englisch in einen deutschen Satz hinein verlängern)
+        c = (10 if cg < SPEECH_GAP else 0) + (5 if ce < SPEECH_GAP else 0) + 0.5 * abs(t - t0) \
             - min(cg, 0.15) - 0.5 * min(ce, 0.15)
         if best is None or c < best[1]:
             best = (float(t), c, cg, ce)
@@ -1528,6 +1563,19 @@ def _wrap(text, width=42):
     return best[1] if best else text
 
 
+def _spoken_text(text):
+    """Nur Gesprochenes: Geräusch-/Musik-Angaben wie „(upbeat music)“, „[Musik]“, „♪“ entfernen – auch halbe
+    Reste davon („music)“). Bleibt kein Wort übrig, ist es keine Untertitel-Zeile."""
+    t = re.sub(r"[\(\[\{][^\)\]\}]*[\)\]\}]", " ", text or "")
+    t = re.sub(r"^[^\(\[\{]*[\)\]\}]", " ", t)              # Rest einer Angabe aus der Zeile davor
+    t = re.sub(r"[\(\[\{][^\)\]\}]*$", " ", t)              # angefangene Angabe am Zeilenende
+    t = re.sub(r"[♪♫♬*#]+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"^[-–—:;,.\s]+", "", t)
+    t = re.sub(r"[-–—:;,\s]+$", "", t)
+    return t if re.search(r"[^\W\d_]{2,}", t) else ""
+
+
 def _make_cues(words):
     cues, cur = [], []
     for w in words:
@@ -1548,7 +1596,9 @@ def _make_cues(words):
         b = max(b, a + 1.0)
         if nxt is not None:
             b = min(b, nxt - 0.05)
-        out.append([a, max(b, a + 0.3), "".join(x[2] for x in c).strip()])
+        txt = _spoken_text("".join(x[2] for x in c).strip())
+        if txt:
+            out.append([a, max(b, a + 0.3), txt])
     return out
 
 
@@ -1577,6 +1627,9 @@ def _auto_subs(job, res, segs, log, T, warns):
     log(f"Spracherkennung: {len(cues)} Untertitel-Zeilen für die eingefügten Stellen ({RN(job)}).")
     for c in cues:
         ff.dbg(f"[Untertitel] {ff.fmt_time(c[0])} → {ff.fmt_time(c[1])}: {c[2]}")
+    if not cues:
+        log("Keine gesprochenen Zeilen an den eingefügten Stellen (nur Musik/Geräusche) – keine Forced-Untertitel.")
+        return {}
     result = {}
     langs = list(job.subs_langs) or [job.adj_lang]
     for n, lang in enumerate(langs):
@@ -1698,7 +1751,7 @@ def _assemble(job, ea, da, res, segs, SR, layout, C, wcmd, prev_dir, P, delay=0)
     hs = [0] + [int(s.get("xf", job.xfade_ms / 1000) * SR / 2) for s in segs[1:]]
     de_flt = de_pre(job, res["ratio"], da)
     BLK = SR * 5
-    en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_pre(job)), C, BLK + SR * 2, "Referenz")
+    en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_out(job, ea, C)), C, BLK + SR * 2, "Referenz")
     de = ff.SeekStream(ff.decode_cmd(job.de_path, da["rel"], SR, layout=layout, pre_filters=de_flt),
                        C, BLK + SR * 2, "Anzupassen")
     w = subprocess.Popen(wcmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)
@@ -1837,7 +1890,7 @@ def run_job(job: Job, log, progress, debug=None, ask=None, review=None):
 def _collect(job, ea, da, res, en_req, de_req, store, SR, layout, C, P_en, P_de):
     def handler(key, data):
         store.setdefault(key[1], {})[key[2]] = SP.resample_to_16k(data.mean(1), SR)
-    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler, P_en)
+    _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req, handler, P_en)
     _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req, handler, P_de)
 
 
@@ -1903,7 +1956,7 @@ def _fetch_insert_audio(job, ea, res, segs, SR, layout, C, T):
 
     def handler(key, data):
         store.setdefault(key[1], {})[key[2]] = SP.resample_to_16k(data.mean(1), SR)
-    _snippet_pass(job.en_path, ea["rel"], en_pre(job), SR, layout, C, en_req, handler,
+    _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req, handler,
                   T.part(0, 0.2, "Referenz-Ton der eingefügten Stellen"))
     for k, v in store.items():
         res["speech_win"][k]["audio"] = np.concatenate([v[j] for j in sorted(v)])
@@ -2629,6 +2682,52 @@ def _to_samples(segs, SR):
 # ---------------------------------------------------------------------------
 # Untertitel der anzupassenden Fassung auf die Referenz übertragen
 # ---------------------------------------------------------------------------
+def _export_parts(job, res, segs, en_info, de_info, ea, da, video_info, stem, log, warns, P):
+    """Schnittlisten (EDL + OTIO) und auf Wunsch Einzeldateien; dazu die Fanedit-Schnittliste."""
+    from . import export as EX
+    vinfo = video_info or (en_info if en_info.get("video") else None)
+    ref_path = vinfo["path"] if vinfo else job.en_path
+    ref_off = ea["start_time"] - (vinfo or en_info)["start_time"]
+    adj_off = da["start_time"] - de_info["start_time"]
+    fps = EX.fps_of(vinfo or en_info)
+    labels = (RN(job), AN(job))
+    ratio = res["ratio"]
+    made = []
+    if job.parts_mode != "none":
+        parts = EX.parts_result(segs, ref_path, ref_off, job.de_path, adj_off, ratio, labels)
+        edl = os.path.join(job.out_dir, f"{stem}.Schnittliste.edl")
+        otio = os.path.join(job.out_dir, f"{stem}.Schnittliste.otio")
+        EX.write_edl(edl, stem, parts, fps)
+        EX.write_otio(otio, stem, parts, fps)
+        made += [edl, otio]
+        log(f"Schnittliste: {len(parts)} Teile → {os.path.basename(edl)}, {os.path.basename(otio)}")
+        if job.parts_mode in ("exact", "fast"):
+            folder = os.path.join(job.out_dir, f"{stem}_Teile")
+            tracks = {ref_path: ea["rel"] if ref_path == job.en_path else 0, job.de_path: da["rel"]}
+            files = EX.export_clips(parts, folder, job.parts_mode, tracks, progress=lambda f: P(0.1 + 0.8 * f))
+            log(f"Einzeldateien: {len(files)} Teile in {folder}"
+                + (" (schnell: nur an Schlüsselbildern genau)" if job.parts_mode == "fast" else " (bildgenau)"))
+    if job.fanedit:
+        if not de_info.get("video") and not vinfo:
+            warns.append("Fanedit-Schnittliste: keine Videodatei vorhanden.")
+        else:
+            fparts, faudio = EX.parts_fanedit(segs, ref_path, ref_off, job.de_path, adj_off, ratio,
+                                              res.get("G_dur"), labels)
+            edl = os.path.join(job.out_dir, f"{stem}.Fanedit.edl")
+            otio = os.path.join(job.out_dir, f"{stem}.Fanedit.otio")
+            EX.write_edl(edl, stem + " (Fanedit)", fparts, fps, faudio)
+            EX.write_otio(otio, stem + " (Fanedit)", fparts, fps, faudio)
+            made += [edl, otio]
+            n_ref = sum(1 for p in fparts if p["kind"] == "ref")
+            log(f"Fanedit-Schnittliste: {len(fparts)} Teile ({n_ref} mit Bild der Referenz, {len(fparts) - n_ref} "
+                f"nur in {AN(job)}) → {os.path.basename(edl)}, {os.path.basename(otio)}")
+    if abs(float(ratio) - 1) > 1e-6 and made:
+        log(f"Hinweis: Tempo-Unterschied (Faktor {float(ratio):.6f}) steht nur in den .otio-Dateien; in der EDL "
+            "laufen die Teile der anzupassenden Fassung im Original-Tempo.")
+    P(1.0)
+    return made
+
+
 def map_adj_cues(cues, segs, ratio, de_off):
     """cues in Zeit der anzupassenden DATEI -> Zeit der Referenz-Spur (nur deutsche Stücke)."""
     r = float(ratio)
@@ -2695,16 +2794,18 @@ def _disk_check(job, en_info, dur, fmt, C, SR, bitrate, log, ask, n_tracks, ea=N
 def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     from_project = bool(job.project_file)
     want_speech = bool(job.speech_cuts) and not from_project
-    want_subs = job.subs_mode == "auto"
+    want_subs = job.subs_mode == "auto" and not same_lang(job)
     want_review = bool(job.review and review)
+    want_parts = job.parts_mode != "none" or job.fanedit
     if from_project:
         keys = ["probe"] + (["subs"] if want_subs else []) + (["review"] if want_review else []) + \
-            ["build"] + (["mux"] if job.mux_mkv else []) + ["verify"]
+            ["build"] + (["mux"] if job.mux_mkv else []) + (["parts"] if want_parts else []) + ["verify"]
     else:
         keys = ["probe", "en", "de"] + (["vid"] if job.video_match else []) + ["offs", "fine"] + \
             ["errs", "check"] + \
             (["speech"] if want_speech else []) + (["subs"] if want_subs else []) + \
-            (["review"] if want_review else []) + ["build"] + (["mux"] if job.mux_mkv else []) + ["verify"]
+            (["review"] if want_review else []) + ["build"] + (["mux"] if job.mux_mkv else []) + \
+            (["parts"] if want_parts else []) + ["verify"]
     T = Tracker(progress, keys, {"en": f"Referenz-Spur ({RN(job)}) einlesen",
                                  "de": f"Anzupassende Spur ({AN(job)}) einlesen, Tempo prüfen"})
     T.begin("probe", "Dateien werden untersucht")
@@ -2891,7 +2992,9 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
 
     # --- Untertitel -----------------------------------------------------------
     sub_sets = []   # [(cues in Zeit der Referenz-Spur, sprache3, titel, forced)]
-    if job.subs_mode != "none" and inserts:
+    if job.subs_mode == "auto" and same_lang(job) and inserts:
+        log("Gleiche Sprache in beiden Fassungen – keine automatischen Forced-Untertitel nötig.")
+    if job.subs_mode != "none" and inserts and not (job.subs_mode == "auto" and same_lang(job)):
         try:
             if job.subs_mode == "auto":
                 if not res.get("speech_win"):
@@ -3005,12 +3108,31 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         meta = dict(job.mkv_ids or ())
         if job.mkv_title.strip():
             meta["title"] = job.mkv_title.strip()
+        O.WARN = lambda m: (log(m), warns.append(m))
         O.mux_mkv(video_info, audio_files, eng_off, final, job.keep_orig, job.default_audio, sub_files,
                   chap, progress=lambda f: T.update(f), meta=meta)
         T.update(1.0)
         log(f"Fertig: {final}")
+        if job.audio_copy:            # „Beides“: Tonspur(en) zusätzlich als eigene Datei
+            for pth, _, _ in audio_files:
+                dst = os.path.join(job.out_dir, os.path.basename(pth))
+                shutil.copy2(pth, dst)
+                log(f"Tonspur zusätzlich gespeichert: {dst}")
     else:
         log("Fertig: " + ", ".join(os.path.basename(a[0]) for a in audio_files))
+
+    # --- Teile und Schnittlisten -------------------------------------------
+    if job.parts_mode != "none" or job.fanedit:
+        T.begin("parts", "Schnittlisten werden geschrieben")
+        try:
+            _export_parts(job, res, segs, en_info, de_info, ea, da, video_info, stem, log, warns,
+                          lambda f: T.update(f))
+        except ff.Cancelled:
+            raise
+        except Exception as e:
+            warns.append(f"Teile/Schnittlisten konnten nicht ausgegeben werden: {e}")
+            log(f"Teile/Schnittlisten konnten nicht ausgegeben werden: {e}")
+        T.update(1.0)
 
     # --- Kontrolle der fertigen Datei, unbenutzte Teile, Ampel ---------------
     T.begin("verify", "Fertige Datei wird eingelesen")

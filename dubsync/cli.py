@@ -41,6 +41,11 @@ def main(argv=None):
     ap.add_argument("--project", default="")
     ap.add_argument("--extra-tracks", default="", help="weitere Spuren der anzupassenden Datei, z. B. 1,2")
     ap.add_argument("--adj-subs-track", type=int, default=None)
+    ap.add_argument("--teile", choices=["none", "list", "exact", "fast"], default="none",
+                    help="Teile/Schnittlisten ausgeben (list = EDL+OTIO, exact/fast = dazu Einzeldateien)")
+    ap.add_argument("--no-upmix", action="store_true", help="Stereo-Stellen nicht auf 5.1/7.1 verteilen")
+    ap.add_argument("--fanedit", action="store_true", help="Fanedit-Schnittliste (Schnittfolge der anzupassenden Fassung)")
+    ap.add_argument("--auch-tonspur", action="store_true", help="MKV und zusätzlich die Tonspur als Datei")
     a = ap.parse_args(argv)
     job = Job(en_path=a.en, en_track=a.en_track, de_path=a.de, de_track=a.de_track, out_dir=a.out,
               fmt=a.format, channels=a.channels, bitrate=a.bitrate, mux_mkv=not a.no_mkv,
@@ -49,7 +54,8 @@ def main(argv=None):
               detect_errors=not a.no_errors, allow_reorder=not a.no_reorder, project_file=a.project,
               video_match=not a.no_video, video_hw=not a.no_video_hw, tv_recording=not a.not_tv,
               sensitivity="tolerant" if a.tolerant else "normal",
-              extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()))
+              extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()),
+              parts_mode=a.teile, upmix=not a.no_upmix, fanedit=a.fanedit, audio_copy=a.auch_tonspur)
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
     if a.subs_auto:

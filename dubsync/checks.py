@@ -688,13 +688,16 @@ def very_different(job, res, segs, en_info, de_info):
 
 def traffic_light(res, segs, checks, warns_extra=()):
     """(Farbe, Satz) – grün: alles eindeutig, gelb: einige Stellen anhören, rot: grundsätzlich auffällig."""
-    red, yellow = [], []
+    red, yellow, notes = [], [], []
     if res.get("plaus"):
         red.append("ungewöhnlich viel Referenz-Ton – evtl. falsche Datei oder Folge")
     diff = res.get("different") or []
     if diff:
-        severe = len(diff) >= 2 or any("Referenz-Ton" in x or "eingefügte" in x for x in diff)
-        (red if severe else yellow).append("Fassungen sehr verschieden (" + ", ".join(diff) + ")")
+        severe = any("Referenz-Ton" in x or "eingefügte" in x for x in diff)
+        if severe:
+            red.append("Fassungen sehr verschieden (" + ", ".join(diff) + ")")
+        else:      # nur anderes Bildformat: kein Grund zum Anhören, nur zur Info
+            notes.append("Fassungen verschieden (" + ", ".join(diff) + ")")
     fc = res.get("final_check")
     if fc is not None and not fc.get("ok", True):
         red.append("Kontrolle der fertigen Datei fehlgeschlagen")
@@ -713,10 +716,11 @@ def traffic_light(res, segs, checks, warns_extra=()):
     if nerr and not res.get("edit_mode"):
         yellow.append(f"{nerr} Empfangsfehler")
     if sum(b - a for a, b in res.get("unused_de", [])) >= 30:
-        yellow.append("Teile der anzupassenden Spur unbenutzt")
+        notes.append("Teile der anzupassenden Spur unbenutzt")   # meist Szenen nur in dieser Fassung
     yellow += list(warns_extra)
+    info = (" Zur Info: " + "; ".join(notes) + ".") if notes else ""
     if red:
-        return "rot", "Bitte genau prüfen: " + "; ".join(red) + "."
+        return "rot", "Bitte genau prüfen: " + "; ".join(red) + "." + info
     if yellow:
-        return "gelb", "Einige Stellen bitte anhören: " + "; ".join(yellow) + "."
-    return "grün", "Alles eindeutig zugeordnet."
+        return "gelb", "Einige Stellen bitte anhören: " + "; ".join(yellow) + "." + info
+    return "grün", "Alles eindeutig zugeordnet." + info

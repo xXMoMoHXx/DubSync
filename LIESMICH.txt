@@ -1,5 +1,5 @@
-DubSync – Version 2.1 Beta
-=====================================
+DubSync – Version 2.2 Test A
+=======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
 
@@ -110,12 +110,16 @@ BEDIENUNG
    - Referenz-Fassung: bestimmt Länge und Bild (Video oder nur Ton) + ihre Sprache.
    - Anzupassende Fassung: die Spur, die passend gemacht wird + ihre Sprache.
    - Tonspur jeweils im Auswahlfeld wählen. Pfade können auch eingefügt werden.
+   - Beide Fassungen dürfen dieselbe Sprache haben (neu in 2.2), z. B. Kinofassung mit
+     alter Synchro und Director's Cut mit neuer Synchro – siehe GLEICHE SPRACHE.
    - "Weitere Spuren …": zusätzliche Spuren derselben Datei (z. B. Stereo-Fassung,
      Kommentar) mit derselben Schnittliste anpassen.
 
 2. Ausgabe
    - Zielformat (wird beim Start abgefragt), Bitrate, Kanäle, Abtastrate.
-   - Als MKV mit Video ausgeben, Original-Spuren behalten, Name der neuen Spur,
+   - Ausgabe (neu in 2.2): "MKV mit Video", "Nur Tonspur" (nur die fertige Tonspur als
+     Datei, ohne Video) oder "Beides" (MKV und die Tonspur zusätzlich als eigene Datei).
+   - Original-Spuren behalten, Name der neuen Spur,
      Haupt-Tonspur (spielt der Player automatisch), Dateiname, Zielordner.
    - "Name suchen …" neben dem Dateinamen (neu in 2.1), siehe NAME SUCHEN.
    - Vorschlag für den Dateinamen (neu in 2.1): Titel und Folgentitel aus der
@@ -125,6 +129,11 @@ BEDIENUNG
 
 3. Optionen
    - Lautstärke angleichen, Tempo (PAL) erkennen, Kapitelmarken, Hörproben + Bericht.
+   - Stereo-Stellen auf alle Lautsprecher verteilen (neu in 2.2, Standard: an): Ist die
+     neue Spur 5.1/7.1, die Referenz aber nur Stereo, kommt die Sprache der eingefügten
+     Stellen in den Center und der Raumanteil nach hinten. Ohne diese Option liefen die
+     Stellen nur vorne links/rechts, Center und hinten wären dort stumm.
+   - Teile zum Nachbearbeiten ausgeben (neu in 2.2), siehe TEILE UND SCHNITTLISTEN.
    - Vor dem Schreiben prüfen: öffnet das Prüf-Fenster (siehe unten).
    - Umgestellte Szenen erkennen: sucht jede Szene im ganzen Film.
    - Bildabgleich (Standard: an): wird automatisch genutzt, wenn Referenz und
@@ -155,6 +164,8 @@ BEDIENUNG
      AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
    - Forced-Untertitel für eingefügte Stellen: aus einer Untertitelspur, einer SRT-Datei
      oder automatisch erstellt und übersetzt (mehrere Sprachen möglich, optional DeepL).
+     Zeilen, die nur Musik oder Geräusche beschreiben ("(upbeat music)", "[Musik]",
+     "♪ …"), werden weggelassen (neu in 2.2).
    - Untertitel der anzupassenden Fassung mit übertragen: z. B. deutsche TV-Untertitel
      werden auf die lange Fassung umgerechnet und als eigene Spur eingefügt.
 
@@ -205,7 +216,9 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
 - Feinziehen (neu in 2.1): Strg dazu gedrückt halten (auch mitten im Ziehen). Dann
   bewegt sich Kante bzw. Ton nur 1 ms je Bildpunkt Mausweg – egal wie weit gezoomt ist –
   und rastet nicht ein. So lässt sich jede Stelle millisekundengenau treffen.
-- Rechtsklick: Quelle wählen (anzupassende Spur / Referenz / Stille), Stück teilen.
+- Rechtsklick: Quelle wählen (anzupassende Spur / Referenz / Stille), Stück teilen –
+  an der Mausposition oder am Abspiel-Zeiger. Taste S teilt am Abspiel-Zeiger (neu in
+  2.2). Die beiden Hälften bleiben getrennt, auch wenn sie dieselbe Quelle haben.
 - "Alle kleinen Referenz-Stücke (unter 3 s) auf …": schnell alles zurück auf die
   anzupassende Spur. Strg+Z / Strg+Y = rückgängig / wiederholen.
 - "Ganze Spur nur gedehnt verwenden (keine Schnitte)" (neu in 2.1): Notknopf für
@@ -213,6 +226,12 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
   Versatz durch, nur Anfang/Ende ohne Ton bleiben Referenz. Mit "Rückgängig" zurück.
 - "Übernehmen und schreiben" erstellt die Datei. Die Änderungen stehen auch in der
   Projektdatei.
+
+KLEINE BILDSCHIRME (neu in 2.2)
+Hauptfenster, Kontrollfenster und "Name suchen" passen sich kleinen Bildschirmen an
+(z. B. 1280×720). Was nicht hineinpasst, lässt sich mit dem Mausrad bzw. der Bildlaufleiste
+rechts erreichen; im Kontrollfenster bleiben Timeline und "Übernehmen und schreiben"
+immer sichtbar.
 
 DARSTELLUNG UND SCHRIFTGRÖSSE (neu in 2.1)
 Menü "Ansicht" (oder "3. Optionen" → "Darstellung"): Hell, Dunkel oder Wie Windows
@@ -272,6 +291,37 @@ AMPEL
    ROT   bitte genau prüfen: Fassungen sehr verschieden, ungewöhnlich viel Referenz-Ton
          oder die Kontrolle der fertigen Datei hat ein Problem gefunden
 Die Ampel steht im Prüf-Fenster, im Protokoll, im Bericht und in der Warteschlange.
+Nur zur Info (ändert die Farbe nicht, neu in 2.2): anderes Bildformat der Fassungen und
+ungenutzte Teile der anzupassenden Fassung.
+
+TEILE UND SCHNITTLISTEN (neu in 2.2)
+------------------------------------
+"3. Optionen" → "Teile zum Nachbearbeiten ausgeben":
+- Nur Schnittliste: <Name>.Schnittliste.edl und <Name>.Schnittliste.otio. Jedes Stück
+  der fertigen Fassung, fortlaufend nummeriert, mit Quelldatei und Zeiten.
+  EDL (CMX3600) lesen DaVinci Resolve, Premiere, Shotcut und Kdenlive; die .otio-Datei
+  (OpenTimelineIO) enthält zusätzlich die Tempo-Angleichung (z. B. PAL) – in der EDL
+  laufen die Stücke der anzupassenden Fassung im Original-Tempo.
+- Dazu Einzeldateien bildgenau: Ordner <Name>_Teile mit Teil_001_<Sprache>.mkv … – Bild
+  und Ton, neu kodiert (H.264, Ton FLAC), Tempo an die Referenz angeglichen. Dauert.
+- Dazu Einzeldateien schnell: wie oben, aber nur kopiert. Geht sehr schnell, die Schnitte
+  sind aber nur an Schlüsselbildern genau (oft bis zu einige Sekunden daneben).
+- Fanedit-Schnittliste (eigener Haken): <Name>.Fanedit.edl/.otio. Die Schnittfolge der
+  ANZUPASSENDEN Fassung, aber überall, wo es geht, mit dem Bild der Referenz – z. B. eine
+  deutsche Kinofassung mit dem HD-Bild einer längeren Blu-ray. Stellen, die es nur in der
+  anzupassenden Fassung gibt, nehmen deren eigenes Bild. Als Ton liegt die komplette
+  anzupassende Spur darunter. Im Schnittprogramm laden und ausgeben.
+
+GLEICHE SPRACHE (neu in 2.2)
+----------------------------
+Beispiel: Kinofassung mit alter deutscher Synchro und Director's Cut mit neuer deutscher
+Synchro. Gewünscht ist meist die alte Synchro auf der langen Fassung:
+- Referenz-Fassung = Director's Cut (bestimmt Länge und Bild), Sprache Deutsch.
+- Anzupassende Fassung = Kinofassung (alte Synchro), Sprache ebenfalls Deutsch.
+Fehlende Szenen kommen dann aus der neuen Synchro. Anzeigen, Bericht und Kontrollfenster
+schreiben "Deutsch (Referenz)" bzw. "Deutsch (anzupassen)". Automatische Untertitel
+entfallen, da beide Fassungen dieselbe Sprache haben. Weil die Stimmen verschieden sind,
+fallen die Wechsel stärker auf – Übergänge am besten im Kontrollfenster anhören.
 
 NAME SUCHEN (neu in 2.1)
 ------------------------
@@ -408,6 +458,9 @@ HÄUFIGE PROBLEME
 - ffmpeg-Download klappt nicht: ffmpeg.exe und ffprobe.exe von
   https://www.gyan.dev/ffmpeg/builds/ laden und in den Ordner ffmpeg\bin legen.
 - Selbsttest nicht bestanden: Fehlerbericht erstellen und im Forum melden.
+- "Can't write packet with unknown timestamp" beim Schreiben der MKV (z. B. XviD in AVI):
+  seit 2.2 behoben – Zeitstempel werden ergänzt. Klappt es mit Kapiteln trotzdem nicht,
+  schreibt DubSync die MKV ohne Kapitel und sagt das im Protokoll.
 - Fertige Datei bleibt im Player nach wenigen Sekunden hängen (erstellt mit 1.9.1 oder
   älter, mit Untertiteln): Menü Datei → "Fertige Datei prüfen und reparieren …".
 
@@ -418,6 +471,7 @@ KOMMANDOZEILE (ohne Fenster)
         --format "AC3 (Dolby Digital)" [--ref-lang en --adj-lang de] [--err-mode keep]
         [--subs-auto de,fr] [--extra-tracks 1] [--project Name.dubsync.json]
         [--no-video] [--no-video-hw] [--not-tv] [--debug]
+        [--no-mkv | --auch-tonspur] [--teile list|exact|fast] [--fanedit] [--no-upmix]
    Fertige Datei prüfen (und mit --repair eine reparierte Kopie anlegen):
    .venv\Scripts\python.exe -m dubsync --check-file film.mkv [--repair]
 

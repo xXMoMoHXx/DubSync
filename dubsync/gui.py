@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
-from . import ff, output as O, speech as SP, translate as TR, branding as B, tray as TRAY, theme as TH
+from . import ff, output as O, speech as SP, translate as TR, branding as B, tray as TRAY, theme as TH, scrollframe as SF, export as EXP
 from .pipeline import Job, run_job
 
 from .version import VERSION
@@ -171,8 +171,7 @@ class App(tk.Tk):
         super().__init__()
         self.title(B.title())
         B.set_icon(self)
-        self.geometry("1060x980")
-        self.minsize(900, 700)
+        SF.fit_window(self, 1060, 980, 900, 700)
         TH.init_fonts(self)
         mode0 = _early_setting("theme_mode", "light")
         self.theme_mode = tk.StringVar(value=next((k for k, v in TH.MODES.items() if v == mode0), "Hell"))
@@ -515,7 +514,10 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ UI
     def _build(self):
-        outer = ttk.Frame(self, padding=8)
+        # scrollbar, falls der Bildschirm zu klein ist (z. B. 1280×720) – sonst wie gewohnt
+        self._sf = SF.ScrollFrame(self)
+        self._sf.pack(fill="both", expand=True)
+        outer = ttk.Frame(self._sf.inner, padding=8)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
 
@@ -578,14 +580,20 @@ class App(tk.Tk):
         ttk.Combobox(out, textvariable=self.srate, values=list(SR_CHOICES), state="readonly") \
             .grid(row=1, column=3, sticky="ew", padx=4)
 
-        self.mux = tk.BooleanVar(value=True)
+        self.mux = tk.BooleanVar(value=True)          # MKV mit Video (auch bei „Beides“)
+        self.out_mode = tk.StringVar(value="mkv")      # mkv | audio | both
         self.keep_orig = tk.BooleanVar(value=True)
         self.default_track = tk.StringVar()
         self.track_title = tk.StringVar(value="")
         self.out_name = tk.StringVar()
         self.video_path = tk.StringVar()
-        ttk.Checkbutton(out, text="Ergebnis als MKV mit Video ausgeben", variable=self.mux) \
-            .grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        om = ttk.Frame(out)
+        om.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(om, text="Ausgabe:").pack(side="left")
+        for val, txt in (("mkv", "MKV mit Video"), ("audio", "Nur Tonspur"), ("both", "Beides")):
+            ttk.Radiobutton(om, text=txt, value=val, variable=self.out_mode,
+                            command=lambda: self.mux.set(self.out_mode.get() != "audio")) \
+                .pack(side="left", padx=(6, 0))
         ttk.Checkbutton(out, text="Original-Ton und -Untertitel behalten", variable=self.keep_orig,
                         command=self._update_default_choices) \
             .grid(row=2, column=2, columnspan=2, sticky="w", pady=(6, 0))
@@ -657,6 +665,12 @@ class App(tk.Tk):
                         variable=self.tempo).pack(side="left")
         ttk.Checkbutton(f, text="dabei Tonhöhe unverändert lassen (sonst wird sie korrigiert)",
                         variable=self.keep_pitch).pack(side="left", padx=12)
+        r += 1
+        self.upmix = tk.BooleanVar(value=True)
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(f, text="Stereo-Stellen der Referenz bei 5.1/7.1 auf alle Lautsprecher verteilen "
+                                "(Sprache in den Center)", variable=self.upmix).pack(side="left")
         r += 1
         f = ttk.Frame(opt)
         f.grid(row=r, column=0, columnspan=2, sticky="w")
@@ -731,6 +745,20 @@ class App(tk.Tk):
         ttk.Label(f, text="Eigene Kennzeichen (mit Komma getrennt):").grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Entry(f, textvariable=self.custom_tags).grid(row=1, column=1, columnspan=3, sticky="ew", padx=4,
                                                          pady=(4, 0))
+        r += 1
+        self.parts_mode = tk.StringVar(value=EXP.PART_MODES["none"])
+        self.fanedit = tk.BooleanVar(value=False)
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        ttk.Label(f, text="Teile zum Nachbearbeiten ausgeben:").pack(side="left")
+        ttk.Combobox(f, textvariable=self.parts_mode, values=list(EXP.PART_MODES.values()), state="readonly",
+                     width=58).pack(side="left", padx=4)
+        r += 1
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="ew")
+        ttk.Checkbutton(f, text="Fanedit-Schnittliste: Bild der Referenz in der Schnittfolge der anzupassenden "
+                                "Fassung (z. B. HD-Bild für eine deutsche Kinofassung)", variable=self.fanedit) \
+            .pack(side="left")
 
         # Warteschlange
         qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=8)
@@ -1239,8 +1267,12 @@ class App(tk.Tk):
 
     def _langs_sel_changed(self):
         if self._code(self.ref_lang) == self._code(self.adj_lang):
-            messagebox.showwarning(APP, "Referenz- und Zielsprache sind gleich – das ist nur sinnvoll, wenn "
-                                        "zwei Fassungen derselben Sprache angeglichen werden sollen.")
+            messagebox.showinfo(APP, "Beide Fassungen haben dieselbe Sprache – z. B. Kinofassung mit alter "
+                                     "Synchro als Referenz und Director's Cut mit neuer Synchro (oder umgekehrt).\n\n"
+                                     "Das funktioniert genauso: Die Referenz bestimmt Länge und Bild, die andere "
+                                     "Fassung wird angepasst; fehlende Stellen kommen aus der Referenz. In Anzeigen "
+                                     "und Bericht steht „(Referenz)“ bzw. „(anzupassen)“ hinter der Sprache. "
+                                     "Automatische Untertitel entfallen.")
         self._refresh_auto_name()
         self._langs_changed()
         self._update_default_choices()
@@ -1364,7 +1396,10 @@ class App(tk.Tk):
                    fmt=self.fmt.get(), bitrate="" if self.bitrate.get() == "Automatisch" else self.bitrate.get(),
                    channels=CHANNEL_CHOICES[self.channels.get()], sample_rate=SR_CHOICES[self.srate.get()],
                    loudness=self.loud.get(), extra_gain_db=extra, tempo_auto=self.tempo.get(),
-                   keep_pitch=self.keep_pitch.get(), mux_mkv=self.mux.get(), video_path=video_path,
+                   keep_pitch=self.keep_pitch.get(), upmix=self.upmix.get(), mux_mkv=self.out_mode.get() != "audio",
+                   audio_copy=self.out_mode.get() == "both", video_path=video_path,
+                   parts_mode=next((k for k, v in EXP.PART_MODES.items() if v == self.parts_mode.get()), "none"),
+                   fanedit=self.fanedit.get(),
                    keep_orig=self.keep_orig.get(), default_audio=max(0, self.default_cb.current()),
                    out_name=out_name, track_title=self.track_title.get().strip(),
                    ref_lang=self._code(self.ref_lang), adj_lang=self._code(self.adj_lang),
@@ -1657,8 +1692,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------- Einstellungen
     def _settings_vars(self):
         return {"channels": self.channels, "srate": self.srate,
-                "mux": self.mux, "keep_orig": self.keep_orig, "track_title": self.track_title,
-                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch,
+                "mux": self.mux, "out_mode": self.out_mode, "keep_orig": self.keep_orig, "track_title": self.track_title,
+                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch, "upmix": self.upmix,
                 "chapters": self.chapters, "previews": self.previews, "review": self.review_var, "xfade": self.xfade,
                 "maxshift": self.maxshift, "speech_cuts": self.speech_cuts, "speech_ext": self.speech_ext,
                 "wmodel": self.wmodel, "deepl_key": self.deepl_key, "wdevice": self.wdevice,
@@ -1667,7 +1702,7 @@ class App(tk.Tk):
                 "video_match": self.video_match, "video_hw": self.video_hw,
                 "sensitivity": self.sensitivity, "close_mode": self.close_mode, "theme_mode": self.theme_mode,
                 "font_step": self.font_step, "debug": self.debug, "tmdb_key": self.tmdb_key,
-                "custom_tags": self.custom_tags}
+                "custom_tags": self.custom_tags, "parts_mode": self.parts_mode, "fanedit": self.fanedit}
 
     def _save_settings(self):
         try:
@@ -1690,6 +1725,11 @@ class App(tk.Tk):
             for k, v in self._settings_vars().items():
                 if k in data:
                     v.set(data[k])
+            if "out_mode" not in data and "mux" in data:          # Einstellungen aus 2.1 und älter
+                self.out_mode.set("mkv" if data["mux"] else "audio")
+            if self.out_mode.get() not in ("mkv", "audio", "both"):
+                self.out_mode.set("mkv")
+            self.mux.set(self.out_mode.get() != "audio")
             self.last_dirs = dict(data.get("last_dirs") or {})
             self.subs_langs = list(data.get("subs_langs") or [])
             self.skip_version = str(data.get("skip_version") or "")

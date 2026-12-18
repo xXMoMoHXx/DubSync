@@ -15,7 +15,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from . import ff, branding as B, theme as TH
+from . import ff, branding as B, scrollframe as SF, theme as TH
 from .player import MediaPlayer
 from .preview import Preview
 
@@ -162,7 +162,7 @@ def merge_same(segs):
     out = []
     for s in segs:
         if out and out[-1]["src"] == s["src"] and (s["src"] != "de" or abs(out[-1]["d"] - s["d"]) < 1e-6) \
-                and not s.get("check") and not out[-1].get("check"):
+                and not s.get("check") and not out[-1].get("check") and not s.get("split_in"):
             out[-1]["b"] = s["b"]
             continue
         out.append(s)
@@ -214,6 +214,7 @@ def split_at(segs, t):
         if s["a"] + MIN_S < t < s["b"] - MIN_S:
             l, r = dict(s, b=t), dict(s, a=t)
             r["xf"] = 0.02
+            r["split_in"] = True       # von Hand geteilt: nicht gleich wieder zusammenfassen
             r.pop("moved_in", None)
             return segs[:i] + [l, r] + segs[i + 1:], i + 1
     return segs, None
@@ -322,8 +323,7 @@ class EditorDialog(tk.Toplevel):
         self.pv = Preview(self.job, data["ea"], data["da"], self.res, tmp)
         self.thumbs = Thumbs(self.video, self.voff, self.pv.dir, 96)
         self._build()
-        self.geometry("1420x980")
-        self.minsize(1100, 760)
+        self._small = SF.fit_window(self, 1420, 980, 1100, 760)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.pv.start()
         self.after(100, self._poll)
@@ -337,11 +337,14 @@ class EditorDialog(tk.Toplevel):
         ban.pack(fill="x")
         tk.Label(ban, text=f"{col.upper()} – {why}", bg=bg, font="DSBig", anchor="w", padx=10,
                  pady=5, justify="left", wraplength=1380).pack(fill="x")
-        if self.data.get("different"):
+        if any("Referenz-Ton" in x or "eingefügte" in x for x in self.data.get("different") or []):
             tk.Label(ban, text="Achtung: Die Fassungen sind sehr verschieden (" + ", ".join(self.data["different"]) +
                      ") – bitte besonders genau prüfen.", bg=bg, anchor="w", padx=10).pack(fill="x")
 
-        top = ttk.Frame(self, padding=8)
+        # oberer Bereich scrollbar: auf kleinen Bildschirmen (z. B. 1280×720) bleiben Zeitleiste und die
+        # Knöpfe „Übernehmen und schreiben“/„Abbrechen“ unten immer sichtbar
+        self._topsf = SF.ScrollFrame(self)
+        top = ttk.Frame(self._topsf.inner, padding=8)
         self._top = top
         pl = ttk.Frame(top)
         pl.pack(side="left", fill="y")
@@ -412,7 +415,7 @@ class EditorDialog(tk.Toplevel):
 
         tlf = ttk.LabelFrame(self, text=" Timeline – Mausrad = zoomen · ziehen = verschieben · Klick = hinspringen · "
                                         "Kante ziehen = Stück länger/kürzer · Umschalt+ziehen = Ton im Stück "
-                                        "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen ",
+                                        "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen · S = am Zeiger teilen ",
                              padding=4)
         self._tlf = tlf
         self.cv = tk.Canvas(tlf, height=356, highlightthickness=1)
@@ -433,6 +436,7 @@ class EditorDialog(tk.Toplevel):
         ft.pack(side="bottom", fill="x")
         tlf.pack(side="bottom", fill="x", padx=8)
         top.pack(fill="both", expand=True)
+        self._topsf.pack(fill="both", expand=True)
         ttk.Label(ft, text="Zoom:").pack(side="left")
         for txt, span in (("Ganzer Film", None), ("10 Minuten", 600), ("1 Minute", 60), ("10 Sekunden", 10)):
             ttk.Button(ft, text=txt, command=lambda s=span: self.zoom_to(s)).pack(side="left", padx=2)
@@ -450,6 +454,7 @@ class EditorDialog(tk.Toplevel):
                      ("2", lambda e: self._set_audio("ref")), ("3", lambda e: self._set_audio("de")),
                      ("<Control-z>", lambda e: self.do_undo()), ("<Control-y>", lambda e: self.do_redo()),
                      ("n", lambda e: self.tour_next()), ("m", lambda e: self.tour_mark()),
+                     ("s", lambda e: self.split(self._p().time())), ("S", lambda e: self.split(self._p().time())),
                      ("<Escape>", lambda e: self.tour_stop())):
             self.bind(k, f)
 
@@ -477,7 +482,7 @@ class EditorDialog(tk.Toplevel):
     def _fit_video(self, e=None):
         """Bild so groß wie möglich (bis 1280 Pixel breit), rechts bleibt Platz für die Stück-Angaben."""
         top = self._top
-        W, H = top.winfo_width(), top.winfo_height()
+        W, H = top.winfo_width(), self._topsf.cv.winfo_height()
         if W < 50 or H < 50:
             return
         below = 190                                    # Knöpfe und Hinweise unter dem Bild
@@ -786,19 +791,19 @@ class EditorDialog(tk.Toplevel):
         for k, txt in (("de", self.an), ("de2", f"{self.an}, gedehnt/verschoben/geändert"), ("en", self.rn),
                        ("sil", "Stille")):
             cv.create_rectangle(lx, ly - 6, lx + 16, ly + 6, fill=COL[k], outline="")
-            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8)
+            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8, fill=TH.c("fg"))
             lx += 40 + 7 * len(txt)
         cv.create_polygon(lx, ly - 5, lx + 10, ly - 5, lx + 5, ly + 3, fill=TH.c("mark"))
-        cv.create_text(lx + 16, ly, text="Übergang", anchor="w", font=F8)
+        cv.create_text(lx + 16, ly, text="Übergang", anchor="w", font=F8, fill=TH.c("fg"))
         lx += 90
         for c, txt in (("g", "sicher"), ("y", "mittel"), ("r", "unsicher")):
             cv.create_rectangle(lx, ly - 6, lx + 16, ly + 6, fill=CONF[c], outline="")
-            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8)
+            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8, fill=TH.c("fg"))
             lx += 80
         if self.drag and self.drag.get("tip"):
             x, txt = self.drag["tip"]
             it = cv.create_text(min(W - 300, x + 12), Y["result"][0] - 12, text=txt, anchor="w",
-                                font="DSNormalBold")
+                                font="DSNormalBold", fill=TH.c("fg"))
             bx = cv.bbox(it)
             r = cv.create_rectangle(bx[0] - 4, bx[1] - 2, bx[2] + 4, bx[3] + 2, fill=TH.c("tip"), outline=TH.c("tip_line"))
             cv.tag_lower(r, it)
@@ -1027,6 +1032,7 @@ class EditorDialog(tk.Toplevel):
     def split(self, t):
         segs, i = split_at(self.segs, t)
         if i is None:
+            self.bell()          # zu nah an einer Kante oder am Ende
             return
         self._push()
         self.segs = segs
@@ -1386,6 +1392,8 @@ class EditorDialog(tk.Toplevel):
                               command=lambda v=v: self.set_src(i, v))
         m.add_separator()
         m.add_command(label=f"Hier teilen ({fmt(t)})", command=lambda: self.split(t))
+        tp = self._p().time()
+        m.add_command(label=f"Am Abspiel-Zeiger teilen ({fmt(tp)})   [S]", command=lambda: self.split(tp))
         if s["src"] == "de" and abs(s["d"] - s.get("orig_d", s["d"])) > 1e-6:
             m.add_command(label="Verschiebung zurücksetzen", command=lambda: self._reset_slip(i))
         m.tk_popup(e.x_root, e.y_root)
