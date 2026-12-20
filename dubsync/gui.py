@@ -394,7 +394,7 @@ class App(tk.Tk):
                     out_dir=self.out_dir.get() or os.path.dirname(pa)))
                 if job is None:
                     break
-                iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+                iid = self.tree.insert("", "end", values=(job.label(), "Fan-Cut (MKV)" if job.fancut else job.fmt, "wartet"))
                 self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
                 added += 1
         finally:
@@ -530,30 +530,40 @@ class App(tk.Tk):
         lang_names = [l[0] for l in TR.LANGS]
         self.ref_lang = tk.StringVar(value="Englisch")
         self.adj_lang = tk.StringVar(value="Deutsch")
-        ttk.Label(src, text="Referenz-Fassung\n(bestimmt Länge und Bild):").grid(row=0, column=0, sticky="w")
-        ttk.Entry(src, textvariable=self.en_path).grid(row=0, column=1, sticky="ew", padx=4)
-        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("en")).grid(row=0, column=2)
-        ttk.Label(src, text="  Sprache:").grid(row=0, column=3)
+        self.mode = tk.StringVar(value="dub")        # dub | fancut
+        mf = ttk.Frame(src)
+        mf.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 6))
+        ttk.Label(mf, text="Modus:", font="DSNormalBold").pack(side="left")
+        ttk.Radiobutton(mf, text="Dubben (Tonspur anpassen)", value="dub", variable=self.mode,
+                        command=self._mode_changed).pack(side="left", padx=(8, 0))
+        ttk.Radiobutton(mf, text="Fan-Cut (fehlende Szenen mit Bild und Ton einsetzen)", value="fancut",
+                        variable=self.mode, command=self._mode_changed).pack(side="left", padx=(12, 0))
+        self.lbl_en = ttk.Label(src, text="Referenz-Fassung\n(bestimmt Länge und Bild):")
+        self.lbl_en.grid(row=1, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.en_path).grid(row=1, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("en")).grid(row=1, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=1, column=3)
         cb = ttk.Combobox(src, textvariable=self.ref_lang, values=lang_names, state="readonly", width=14)
-        cb.grid(row=0, column=4)
+        cb.grid(row=1, column=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
-        ttk.Label(src, text="Tonspur:").grid(row=1, column=0, sticky="e")
+        ttk.Label(src, text="Tonspur:").grid(row=2, column=0, sticky="e")
         self.en_track = ttk.Combobox(src, state="readonly")
-        self.en_track.grid(row=1, column=1, columnspan=4, sticky="ew", padx=4, pady=(2, 8))
-        ttk.Label(src, text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):").grid(row=2, column=0, sticky="w")
-        ttk.Entry(src, textvariable=self.de_path).grid(row=2, column=1, sticky="ew", padx=4)
-        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("de")).grid(row=2, column=2)
-        ttk.Label(src, text="  Sprache:").grid(row=2, column=3)
+        self.en_track.grid(row=2, column=1, columnspan=4, sticky="ew", padx=4, pady=(2, 8))
+        self.lbl_de = ttk.Label(src, text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):")
+        self.lbl_de.grid(row=3, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.de_path).grid(row=3, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("de")).grid(row=3, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=3, column=3)
         cb = ttk.Combobox(src, textvariable=self.adj_lang, values=lang_names, state="readonly", width=14)
-        cb.grid(row=2, column=4)
+        cb.grid(row=3, column=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
-        ttk.Label(src, text="Tonspur:").grid(row=3, column=0, sticky="e")
+        ttk.Label(src, text="Tonspur:").grid(row=4, column=0, sticky="e")
         self.de_track = ttk.Combobox(src, state="readonly")
-        self.de_track.grid(row=3, column=1, columnspan=2, sticky="ew", padx=4, pady=2)
-        ttk.Button(src, text="Weitere Spuren …", command=self._pick_extra).grid(row=3, column=3, columnspan=2,
+        self.de_track.grid(row=4, column=1, columnspan=2, sticky="ew", padx=4, pady=2)
+        ttk.Button(src, text="Weitere Spuren …", command=self._pick_extra).grid(row=4, column=3, columnspan=2,
                                                                                sticky="ew", padx=(4, 0))
         self.src_info = ttk.Label(src, text="", style="Hint.TLabel")
-        self.src_info.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        self.src_info.grid(row=5, column=0, columnspan=5, sticky="w", pady=(4, 0))
 
         # Ausgabe
         self.nb = ttk.Notebook(outer)
@@ -640,6 +650,10 @@ class App(tk.Tk):
         spf = ttk.Frame(self.nb, padding=8)
         self.nb.add(spf, text="  4. Sprache & Untertitel  ")
         self._build_speech_tab(spf)
+        fcf = ttk.Frame(self.nb, padding=8)
+        self.nb.add(fcf, text="  Fan-Cut  ")
+        self._fc_tab = fcf
+        self._build_fancut_tab(fcf)
         opt.columnconfigure(1, weight=1)
         self.loud = tk.BooleanVar(value=True)
         self.extra_db = tk.DoubleVar(value=0.0)
@@ -837,6 +851,116 @@ class App(tk.Tk):
         TH.on_change(_log_colors)
         self.log_txt.tag_configure("dbg", elide=True)
         self._prog = None
+
+    def _build_fancut_tab(self, f):
+        """Einstellungen für den Fan-Cut (Bild der eingesetzten Szenen, Kodierung)."""
+        from . import fancut as FC
+        self.fc_smart = tk.StringVar(value="smart")
+        self.fc_encoder = tk.StringVar(value=FC.ENCODERS["x264"])
+        self.fc_crf = tk.DoubleVar(value=18.0)
+        self.fc_preset = tk.StringVar(value="slow")
+        self.fc_res = tk.StringVar(value="wie Hauptfassung")
+        self.fc_full_deint = tk.BooleanVar(value=False)
+        self.fc_deint = tk.StringVar(value=FC.DEINT["auto"])
+        self.fc_fpsconv = tk.StringVar(value=FC.FPSCONV["drop"])
+        self.fc_frame = tk.StringVar(value="auto")
+        self.fc_zoom = tk.DoubleVar(value=100.0)
+        self.fc_dx = tk.DoubleVar(value=0.0)
+        self.fc_dy = tk.DoubleVar(value=0.0)
+        self.fc_aspect = tk.DoubleVar(value=100.0)
+        self.fc_frame_review = tk.BooleanVar(value=True)
+        self.fc_color = tk.BooleanVar(value=True)
+        self.fc_bars = tk.BooleanVar(value=True)
+        self.fc_external = tk.BooleanVar(value=False)
+        f.columnconfigure(1, weight=1)
+        self.fc_hint = ttk.Label(f, text="", style="Hint.TLabel", wraplength=900, justify="left")
+        self.fc_hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        lf = ttk.LabelFrame(f, text=" Schnitt und Kodierung ", padding=6)
+        lf.grid(row=1, column=0, columnspan=4, sticky="ew")
+        lf.columnconfigure(1, weight=1)
+        ttk.Radiobutton(lf, text="Smart-Cut (empfohlen): Hauptfassung unverändert kopieren, nur eingesetzte Szenen "
+                        "und die Schnittstellen neu kodieren", value="smart", variable=self.fc_smart) \
+            .grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Radiobutton(lf, text="Komplett neu kodieren:", value="full", variable=self.fc_smart) \
+            .grid(row=1, column=0, sticky="w")
+        ef = ttk.Frame(lf)
+        ef.grid(row=1, column=1, columnspan=3, sticky="w")
+        ttk.Combobox(ef, textvariable=self.fc_encoder, values=list(FC.ENCODERS.values()), state="readonly",
+                     width=38).pack(side="left", padx=4)
+        ttk.Label(ef, text="Qualität (CRF):").pack(side="left", padx=(8, 0))
+        ttk.Spinbox(ef, from_=10, to=35, increment=1, textvariable=self.fc_crf, width=5).pack(side="left", padx=4)
+        ttk.Label(ef, text="Tempo:").pack(side="left", padx=(8, 0))
+        ttk.Combobox(ef, textvariable=self.fc_preset, values=["ultrafast", "veryfast", "fast", "medium", "slow",
+                                                               "slower", "veryslow"], state="readonly", width=9) \
+            .pack(side="left", padx=4)
+        ttk.Label(ef, text="Auflösung:").pack(side="left", padx=(8, 0))
+        ttk.Combobox(ef, textvariable=self.fc_res, values=["wie Hauptfassung", "2160", "1080", "720", "576", "480"],
+                     state="readonly", width=16).pack(side="left", padx=4)
+        ttk.Checkbutton(lf, text="Halbbilder der Hauptfassung entfernen (nur bei „komplett neu“)",
+                        variable=self.fc_full_deint).grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ttk.Label(lf, text="Bei Smart-Cut werden die neuen Stücke mit denselben Einstellungen wie die Hauptfassung "
+                  "kodiert (Codec, Profil, Bildrate, Halbbilder, Farbraum, HDR). Geht Smart-Cut nicht (z. B. MPEG-2, "
+                  "schwankende Bildrate), wird automatisch komplett neu kodiert.",
+                  style="Hint.TLabel", wraplength=900, justify="left").grid(row=3, column=0, columnspan=4, sticky="w")
+        lf = ttk.LabelFrame(f, text=" Bild der eingesetzten Szenen ", padding=6)
+        lf.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        ttk.Label(lf, text="Halbbilder/Pulldown:").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(lf, textvariable=self.fc_deint, values=list(FC.DEINT.values()), state="readonly", width=28) \
+            .grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(lf, text="Bildrate angleichen:").grid(row=0, column=2, sticky="w", padx=(12, 0))
+        ttk.Combobox(lf, textvariable=self.fc_fpsconv, values=list(FC.FPSCONV.values()), state="readonly",
+                     width=34).grid(row=0, column=3, sticky="w", padx=4)
+        af = ttk.Frame(lf)
+        af.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(af, text="Ausschnitt:").pack(side="left")
+        ttk.Radiobutton(af, text="automatisch angleichen", value="auto", variable=self.fc_frame) \
+            .pack(side="left", padx=(6, 0))
+        ttk.Radiobutton(af, text="von Hand (Werte unten)", value="manual", variable=self.fc_frame) \
+            .pack(side="left", padx=(12, 0))
+        af = ttk.Frame(lf)
+        af.grid(row=7, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(af, text="Ausschnitt von Hand:").pack(side="left")
+        for txt, var, lo, hi, inc in (("Zoom %", self.fc_zoom, 50, 400, 1), ("Versatz waagr. %", self.fc_dx, -50, 50,
+                                                                              0.5),
+                                      ("Versatz senkr. %", self.fc_dy, -50, 50, 0.5),
+                                      ("Seitenverhältnis %", self.fc_aspect, 50, 200, 0.5)):
+            ttk.Label(af, text=txt).pack(side="left", padx=(8, 2))
+            ttk.Spinbox(af, from_=lo, to=hi, increment=inc, textvariable=var, width=6).pack(side="left")
+        ttk.Checkbutton(lf, text="Ausschnitt vor dem Schreiben in einer Vorschau prüfen und einstellen",
+                        variable=self.fc_frame_review).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(lf, text="Farbe und Helligkeit automatisch an die Hauptfassung angleichen",
+                        variable=self.fc_color).grid(row=3, column=0, columnspan=4, sticky="w")
+        ttk.Checkbutton(lf, text="Schwarze Balken der Hauptfassung auch über die eingesetzten Szenen legen",
+                        variable=self.fc_bars).grid(row=4, column=0, columnspan=4, sticky="w")
+        ttk.Checkbutton(lf, text="Eingesetzte Szenen extern bearbeiten (z. B. mit dem VHS-Upscaler): DubSync speichert "
+                        "sie, wartet und übernimmt die bearbeiteten Dateien", variable=self.fc_external) \
+            .grid(row=5, column=0, columnspan=4, sticky="w")
+        ttk.Label(lf, text="SDR/HDR, Farbraum, Auflösung, Seitenverhältnis und Tempo (z. B. PAL) werden immer an die "
+                  "Hauptfassung angepasst.", style="Hint.TLabel").grid(row=8, column=0, columnspan=4, sticky="w",
+                                                                         pady=(4, 0))
+        self._mode_changed()
+
+    def _mode_changed(self):
+        fan = self.mode.get() == "fancut"
+        if not hasattr(self, "lbl_en"):
+            return
+        if fan:
+            self.lbl_en.config(text="Ergänzung\n(liefert nur die fehlenden Szenen):")
+            self.lbl_de.config(text="Hauptfassung\n(wird komplett verwendet, Bild und Ton):")
+        else:
+            self.lbl_en.config(text="Referenz-Fassung\n(bestimmt Länge und Bild):")
+            self.lbl_de.config(text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):")
+        if hasattr(self, "fc_hint"):
+            self.fc_hint.config(text=(
+                "Fan-Cut ist eingeschaltet: Die Hauptfassung bleibt komplett erhalten (Bild, alle Tonspuren, "
+                "Untertitel, Kapitel); jede Szene, die ihr fehlt, wird aus der Ergänzung eingesetzt – egal wie klein. "
+                "Sprache egal. Bei unterschiedlicher Sprache gibt es für die eingesetzten Szenen Forced-Untertitel "
+                "(Reiter 4). Ausgabe immer als MKV." if fan else
+                "Diese Einstellungen gelten nur, wenn oben „Fan-Cut“ gewählt ist."))
+        try:
+            self.nb.tab(self._fc_tab, text="  Fan-Cut (an)  " if fan else "  Fan-Cut  ")
+        except (AttributeError, tk.TclError):
+            pass
 
     def _build_speech_tab(self, sp):
         sp.columnconfigure(1, weight=1)
@@ -1361,7 +1485,7 @@ class App(tk.Tk):
                 self.en_track.current() == self.de_track.current():
             messagebox.showwarning(APP, "Referenz- und anzupassende Spur sind identisch.")
             return None
-        if self.fmt.get() not in O.FORMAT_NAMES:
+        if self.mode.get() != "fancut" and self.fmt.get() not in O.FORMAT_NAMES:
             d = FormatDialog(self, self.fmt.get())
             if not d.result:
                 return None
@@ -1424,13 +1548,33 @@ class App(tk.Tk):
                    sensitivity=SENS_MODES.get(self.sensitivity.get(), "normal"),
                    err_mode=ERR_MODES[self.err_mode.get()], extra_tracks=tuple(extra_tracks),
                    project_file=project_file, adj_subs_mode=adj_mode, adj_subs_track=adj_track,
-                   adj_subs_file=adj_file, mkv_title=mkv_title, mkv_ids=tuple(mkv_ids))
+                   adj_subs_file=adj_file, mkv_title=mkv_title, mkv_ids=tuple(mkv_ids), **self._fc_job())
+
+    def _fc_job(self):
+        from . import fancut as FC
+
+        def num(v, d):
+            try:
+                return float(v.get())
+            except (tk.TclError, ValueError):
+                return d
+        res = self.fc_res.get()
+        return dict(fancut=self.mode.get() == "fancut", fc_smart=self.fc_smart.get() == "smart",
+                    fc_encoder=next((k for k, v in FC.ENCODERS.items() if v == self.fc_encoder.get()), "x264"),
+                    fc_crf=num(self.fc_crf, 18.0), fc_preset=self.fc_preset.get() or "slow",
+                    fc_res=res if res.isdigit() else "keep", fc_full_deint=self.fc_full_deint.get(),
+                    fc_deint=next((k for k, v in FC.DEINT.items() if v == self.fc_deint.get()), "auto"),
+                    fc_fpsconv=next((k for k, v in FC.FPSCONV.items() if v == self.fc_fpsconv.get()), "drop"),
+                    fc_frame=self.fc_frame.get(), fc_zoom=num(self.fc_zoom, 100.0) / 100,
+                    fc_dx=num(self.fc_dx, 0.0) / 100, fc_dy=num(self.fc_dy, 0.0) / 100,
+                    fc_aspect=num(self.fc_aspect, 100.0) / 100, fc_frame_review=self.fc_frame_review.get(),
+                    fc_color=self.fc_color.get(), fc_bars=self.fc_bars.get(), fc_external=self.fc_external.get())
 
     def _add(self):
         job = self._make_job()
         if not job:
             return False
-        iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+        iid = self.tree.insert("", "end", values=(job.label(), "Fan-Cut (MKV)" if job.fancut else job.fmt, "wartet"))
         self._save_settings()
         self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
         self._save_settings()
@@ -1562,6 +1706,9 @@ class App(tk.Tk):
     def _review(self, data):
         self.deiconify()
         self.lift()
+        if data.get("kind") == "framing":
+            from .framing import run_framing
+            return run_framing(self, data)
         if data.get("ea") is not None:
             try:
                 from .editor import run_editor
@@ -1712,7 +1859,13 @@ class App(tk.Tk):
                 "video_match": self.video_match, "video_hw": self.video_hw,
                 "sensitivity": self.sensitivity, "close_mode": self.close_mode, "theme_mode": self.theme_mode,
                 "font_step": self.font_step, "debug": self.debug, "tmdb_key": self.tmdb_key,
-                "custom_tags": self.custom_tags, "parts_mode": self.parts_mode, "fanedit": self.fanedit}
+                "custom_tags": self.custom_tags, "parts_mode": self.parts_mode, "fanedit": self.fanedit,
+                "mode": self.mode, "fc_smart": self.fc_smart, "fc_encoder": self.fc_encoder, "fc_crf": self.fc_crf,
+                "fc_preset": self.fc_preset, "fc_res": self.fc_res, "fc_full_deint": self.fc_full_deint,
+                "fc_deint": self.fc_deint, "fc_fpsconv": self.fc_fpsconv, "fc_frame": self.fc_frame,
+                "fc_zoom": self.fc_zoom, "fc_dx": self.fc_dx, "fc_dy": self.fc_dy, "fc_aspect": self.fc_aspect,
+                "fc_frame_review": self.fc_frame_review, "fc_color": self.fc_color, "fc_bars": self.fc_bars,
+                "fc_external": self.fc_external}
 
     def _save_settings(self):
         try:
@@ -1760,6 +1913,9 @@ class App(tk.Tk):
             if self.wmodel.get() not in SP.MODELS:
                 self.wmodel.set(list(SP.MODELS)[0])
             self._fmt_changed()
+            if self.mode.get() not in ("dub", "fancut"):
+                self.mode.set("dub")
+            self._mode_changed()
         except Exception as e:      # noqa: BLE001
             ff.dbg(f"[Hinweis] gui:1519 ignoriert: {e}")
 

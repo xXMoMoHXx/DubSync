@@ -47,6 +47,18 @@ def main(argv=None):
     ap.add_argument("--no-upmix", action="store_true", help="Stereo-Stellen nicht auf 5.1/7.1 verteilen")
     ap.add_argument("--fanedit", action="store_true", help="Fanedit-Schnittliste (Schnittfolge der anzupassenden Fassung)")
     ap.add_argument("--auch-tonspur", action="store_true", help="MKV und zusätzlich die Tonspur als Datei")
+    ap.add_argument("--fancut", action="store_true",
+                    help="Fan-Cut: --de = Hauptfassung (komplett), --en = Ergänzung (liefert fehlende Szenen)")
+    ap.add_argument("--fc-full", action="store_true", help="Fan-Cut komplett neu kodieren (statt Smart-Cut)")
+    ap.add_argument("--fc-encoder", default="x264", choices=["x264", "x265", "nvenc_h264", "nvenc_hevc"])
+    ap.add_argument("--fc-crf", type=float, default=18.0)
+    ap.add_argument("--fc-preset", default="slow")
+    ap.add_argument("--fc-res", default="keep")
+    ap.add_argument("--fc-deint", default="auto", choices=["auto", "bwdif", "ivtc", "off"])
+    ap.add_argument("--fc-interp", action="store_true", help="Bildrate mit Zwischenbildern umrechnen")
+    ap.add_argument("--fc-manual", default="", help="Ausschnitt von Hand: zoom,dx,dy,seitenverh. z. B. 1.1,0,0,1")
+    ap.add_argument("--fc-no-color", action="store_true")
+    ap.add_argument("--fc-no-bars", action="store_true")
     a = ap.parse_args(argv)
     job = Job(en_path=a.en, en_track=a.en_track, de_path=a.de, de_track=a.de_track, out_dir=a.out,
               fmt=a.format, channels=a.channels, bitrate=a.bitrate, mux_mkv=not a.no_mkv,
@@ -57,6 +69,14 @@ def main(argv=None):
               sensitivity="tolerant" if a.tolerant else "normal",
               extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()),
               parts_mode=a.teile, upmix=not a.no_upmix, max_precision=a.max, fanedit=a.fanedit, audio_copy=a.auch_tonspur)
+    if a.fancut:
+        job.fancut, job.fc_smart, job.fc_encoder, job.fc_crf = True, not a.fc_full, a.fc_encoder, a.fc_crf
+        job.fc_preset, job.fc_res, job.fc_deint = a.fc_preset, a.fc_res, a.fc_deint
+        job.fc_fpsconv = "interp" if a.fc_interp else "drop"
+        job.fc_color, job.fc_bars, job.fc_frame_review = not a.fc_no_color, not a.fc_no_bars, False
+        if a.fc_manual:
+            z, dx, dy, asp = (float(x) for x in a.fc_manual.split(","))
+            job.fc_frame, job.fc_zoom, job.fc_dx, job.fc_dy, job.fc_aspect = "manual", z, dx, dy, asp
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
     if a.subs_auto:
@@ -84,6 +104,18 @@ def check_file(argv):
     ap = argparse.ArgumentParser(prog="dubsync --check-file")
     ap.add_argument("path")
     ap.add_argument("--repair", action="store_true", help="bei Fehlern eine reparierte Kopie anlegen")
+    ap.add_argument("--fancut", action="store_true",
+                    help="Fan-Cut: --de = Hauptfassung (komplett), --en = Ergänzung (liefert fehlende Szenen)")
+    ap.add_argument("--fc-full", action="store_true", help="Fan-Cut komplett neu kodieren (statt Smart-Cut)")
+    ap.add_argument("--fc-encoder", default="x264", choices=["x264", "x265", "nvenc_h264", "nvenc_hevc"])
+    ap.add_argument("--fc-crf", type=float, default=18.0)
+    ap.add_argument("--fc-preset", default="slow")
+    ap.add_argument("--fc-res", default="keep")
+    ap.add_argument("--fc-deint", default="auto", choices=["auto", "bwdif", "ivtc", "off"])
+    ap.add_argument("--fc-interp", action="store_true", help="Bildrate mit Zwischenbildern umrechnen")
+    ap.add_argument("--fc-manual", default="", help="Ausschnitt von Hand: zoom,dx,dy,seitenverh. z. B. 1.1,0,0,1")
+    ap.add_argument("--fc-no-color", action="store_true")
+    ap.add_argument("--fc-no-bars", action="store_true")
     a = ap.parse_args(argv)
     r = filecheck.check_file(a.path, print, ask_repair=lambda t: a.repair)
     print("OK" if r["ok"] else "PROBLEME")

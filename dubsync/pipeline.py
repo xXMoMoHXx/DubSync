@@ -79,9 +79,30 @@ class Job:
     previews: bool = True
     xfade_ms: float = 20.0
     maxshift_min: float = 15.0
+    # Fan-Cut: Hauptfassung (= anzupassende Datei) komplett + fehlende Szenen aus der Ergänzung (= Referenz)
+    fancut: bool = False
+    fc_smart: bool = True         # Smart-Cut (Hauptfassung kopieren) – sonst komplett neu kodieren
+    fc_encoder: str = "x264"      # bei „komplett neu“: x264 | x265 | nvenc_h264 | nvenc_hevc
+    fc_crf: float = 18.0
+    fc_preset: str = "slow"
+    fc_res: str = "keep"          # keep | 2160 | 1080 | 720 | 576 | 480 (nur „komplett neu“)
+    fc_full_deint: bool = False   # „komplett neu“: Halbbilder der Hauptfassung entfernen
+    fc_deint: str = "auto"        # Ergänzung: auto | bwdif | ivtc | off
+    fc_fpsconv: str = "drop"      # drop | interp
+    fc_frame: str = "auto"        # Ausschnitt: auto | manual
+    fc_zoom: float = 1.0
+    fc_dx: float = 0.0
+    fc_dy: float = 0.0
+    fc_aspect: float = 1.0
+    fc_frame_review: bool = True  # Ausschnitt vor dem Schreiben im Fenster prüfen
+    fc_color: bool = True         # Farbe automatisch angleichen
+    fc_bars: bool = True          # Balken der Hauptfassung auch über eingesetzte Szenen
+    fc_external: bool = False     # Szenen extern bearbeiten (z. B. VHS-Upscaler)
 
     def label(self):
-        name = safe_name(self.out_name) or default_name(self.en_path, self.adj_lang, self.de_path)
+        name = out_stem(self)
+        if self.fancut:
+            return f"Fan-Cut: {os.path.basename(self.de_path)}  +  {os.path.basename(self.en_path)}   →  {name}"
         return f"{os.path.basename(self.en_path)}  ⇐  {os.path.basename(self.de_path)}   →  {name}"
 
 
@@ -143,11 +164,24 @@ def same_lang(job):
 
 
 def RN(job):
+    if getattr(job, "fancut", False):
+        return "Ergänzung"
     return TR.lang_name(job.ref_lang) + (" (Referenz)" if same_lang(job) else "")
 
 
 def AN(job):
+    if getattr(job, "fancut", False):
+        return "Hauptfassung"
     return TR.lang_name(job.adj_lang) + (" (anzupassen)" if same_lang(job) else "")
+
+
+def out_stem(job):
+    """Dateiname ohne Endung (Fan-Cut: <Hauptfassung>.FanCut)."""
+    if safe_name(job.out_name):
+        return safe_name(job.out_name)
+    if getattr(job, "fancut", False):
+        return os.path.splitext(os.path.basename(job.de_path))[0] + ".FanCut"
+    return default_name(job.en_path, job.adj_lang, job.de_path)
 
 
 def track_title(job):
@@ -183,9 +217,15 @@ STEP_NAMES = {
     "tempo": "Tempo-Schwankungen prüfen",
     "warp": "Tempo-Schwankung ausgleichen",
     "prec": "Jedes Stück nachmessen (maximale Genauigkeit)",
+    "fcprep": "Fan-Cut: Bild prüfen, Ausschnitt und Farbe",
+    "fcext": "Fan-Cut: externe Bearbeitung",
+    "fcvideo": "Fan-Cut: Bild zusammensetzen und prüfen",
+    "fcaudio": "Fan-Cut: Tonspuren zusammensetzen",
+    "fcmux": "Fan-Cut: Untertitel, Kapitel, MKV",
 }
 STEP_WEIGHTS = {"check": 6, "verify": 6, "vid": 14, "review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
-                "build": 38, "mux": 5, "parts": 4, "tempo": 6, "warp": 12, "prec": 3}
+                "build": 38, "mux": 5, "parts": 4, "tempo": 6, "warp": 12, "prec": 3,
+                "fcprep": 4, "fcext": 2, "fcvideo": 30, "fcaudio": 14, "fcmux": 3}
 
 
 class Tracker:
@@ -2164,7 +2204,7 @@ def run_job(job: Job, log, progress, debug=None, ask=None, review=None):
         ff.set_debug(None)
         if job.debug and dbg_lines:
             try:
-                stem = safe_name(job.out_name) or default_name(job.en_path, job.adj_lang, job.de_path)
+                stem = out_stem(job)
                 os.makedirs(job.out_dir, exist_ok=True)
                 with open(os.path.join(job.out_dir, f"{stem}_Debug.log"), "w", encoding="utf-8") as f:
                     f.write(ff.anon("\n".join(dbg_lines)))
@@ -3149,11 +3189,21 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     job._keep_pitch = None
     job._warp_files = {}
     job._force_tempo = False
+    fan = bool(job.fancut)
+    if fan:     # Fan-Cut: Schnitte liegen auf Bildgrenzen, nicht in Sprechpausen; nur MKV
+        job.speech_cuts = False
+        job.parts_mode, job.fanedit, job.mux_mkv = "none", False, False
+        job.fmt = O.SAME_AS_GERMAN         # Tonspuren bleiben im Format der Hauptfassung
+        job.video_match = True
     want_speech = bool(job.speech_cuts) and not from_project
     want_subs = job.subs_mode == "auto" and not same_lang(job)
     want_review = bool(job.review and review)
     want_parts = job.parts_mode != "none" or job.fanedit
-    if from_project:
+    if fan:
+        tail = ["fcprep", "fcvideo", "fcaudio", "fcmux", "verify"]
+        keys = (["probe"] if from_project else ["probe", "en", "de", "vid", "offs", "fine", "errs", "check"]) + \
+            (["subs"] if want_subs else []) + (["review"] if want_review else []) + tail
+    elif from_project:
         keys = ["probe"] + (["subs"] if want_subs else []) + (["review"] if want_review else []) + \
             ["build"] + (["mux"] if job.mux_mkv else []) + (["parts"] if want_parts else []) + ["verify"]
     else:
@@ -3163,7 +3213,9 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
             (["review"] if want_review else []) + ["build"] + (["mux"] if job.mux_mkv else []) + \
             (["parts"] if want_parts else []) + ["verify"]
     T = Tracker(progress, keys, {"en": f"Referenz-Spur ({RN(job)}) einlesen",
-                                 "de": f"Anzupassende Spur ({AN(job)}) einlesen, Tempo prüfen"})
+                                 "de": f"Anzupassende Spur ({AN(job)}) einlesen, Tempo prüfen"} if not fan else
+                {"en": "Ergänzung einlesen", "de": "Hauptfassung einlesen, Tempo prüfen",
+                 "offs": "Fehlende Szenen suchen (beide Richtungen)"})
     T.begin("probe", "Dateien werden untersucht")
     ff.dbg(f"[Auftrag] {asdict(job) | {'deepl_key': '***' if job.deepl_key else ''}}")
     ff.dbg(f"[System] ffmpeg: {ff.FFMPEG}, soxr: {ff.has_soxr()}, CPU-Threads: {os.cpu_count()}")
@@ -3218,7 +3270,7 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
                      "Es wird als PCM verarbeitet; Atmos-/DTS:X-Objektdaten können nicht erhalten werden.")
     _disk_check(job, en_info, ea["duration"] or en_info["duration"], fmt, C, SR, bitrate, log, ask, 1 + len(extra),
                 ea=ea, da=da, review=want_review)
-    stem = safe_name(job.out_name) or default_name(job.en_path, job.adj_lang, job.de_path)
+    stem = out_stem(job)
     os.makedirs(job.out_dir, exist_ok=True)
 
     # Zwischenordner gleich zu Beginn: dort landen auch die Kopien der Tonspuren
@@ -3336,7 +3388,9 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
                              edit_mode=bool(res.get("edit_mode")),
                              ea=ea, da=da, tmp=tmp,
                              video=dict(path=job.en_path if en_info["video"] else None,
-                                        off=ea["start_time"] - en_info["start_time"])))
+                                        off=ea["start_time"] - en_info["start_time"]),
+                             video_m=dict(path=job.de_path, off=da["start_time"] - de_info["start_time"])
+                             if fan and de_info["video"] else None))
         if edited is None:
             raise ff.Cancelled()
         dyn = state["dyn"]
@@ -3422,6 +3476,9 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         sub_files.append((pth, lang3, title, forced))
         log(f"Untertitel „{title}“: {len(cues)} Zeilen.")
     n_forced = sum(len(c) for c, _, _, f in sub_sets if f)
+    if fan:
+        return _run_fancut(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp,
+                           [(c, l3, t) for c, l3, t, f in sub_sets if f], ask, review, dyn, t_start, SR)
 
     prev_dir = os.path.join(job.out_dir, f"{stem}_Hoerproben") if job.previews else None
     if prev_dir and os.path.isdir(prev_dir):
@@ -3540,5 +3597,59 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         log("Hinweis: " + w_)
     res["video_used"] = res.get("vE") is not None
     for k_ in ("FE16", "FG16", "vE", "vG", "bw2", "masks", "x8e", "x8g"):    # Speicher freigeben (Warteschlange)
+        res.pop(k_, None)
+    return dict(output=final, report=rep, warnings=warns, segments=segs, res=res, SR=SR, ampel=res["ampel"])
+
+
+def _run_fancut(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forced, ask, review, dyn,
+                t_start, SR):
+    from . import fancut as FC
+    if not en_info["video"] or not de_info["video"]:
+        raise RuntimeError("Für den Fan-Cut brauchen Hauptfassung und Ergänzung ein Video.")
+    O.WARN = lambda m: (log(m), warns.append(m))
+    try:                         # Platz: Bild der Hauptfassung zweimal (Stücke + fertige Datei) plus Puffer
+        need = 2.2 * os.path.getsize(job.de_path) + 0.3 * os.path.getsize(job.en_path)
+        free = shutil.disk_usage(job.out_dir).free
+        if free < need:
+            msg = (f"Im Zielordner sind nur {free / 1e9:.1f} GB frei, der Fan-Cut braucht etwa {need / 1e9:.1f} GB "
+                   "(Zwischendateien und fertige Datei).")
+            warns.append(msg)
+            if ask is not None and not ask(msg + "\n\nTrotzdem fortfahren?"):
+                raise ff.Cancelled()
+    except OSError as e:
+        ff.dbg(f"[Fan-Cut] Platz nicht prüfbar: {e}")
+    r = FC.run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forced, ask, review)
+    final = r["output"]
+    T.begin("verify", "Fertige Datei wird eingelesen")
+    log("Kontrolle der fertigen Datei:")
+    try:
+        fc = FC.verify_final(final, r, de_info, en_info, log, lambda f: T.update(f))
+    except ff.Cancelled:
+        raise
+    except Exception as e:      # noqa: BLE001
+        fc = dict(ok=False, lines=[], problems=[f"Kontrolle nicht möglich: {e}"])
+        log(f"  ✗ Kontrolle nicht möglich: {e}")
+    fc["lines"] = r["lines"] + fc["lines"]
+    res["final_check"] = fc
+    res["fancut"] = r["info"]
+    if not fc["ok"]:
+        warns.append("Kontrolle der fertigen Datei: " + "; ".join(fc["problems"]))
+    col, why = CK.traffic_light(res, segs, res.get("checks", []))
+    res["ampel"] = (col, why)
+    log(f"Ergebnis: {col.upper()} – {why}")
+    warns = warns + [w_ for w_ in dyn if w_ not in warns]
+    rep = os.path.join(job.out_dir, f"{stem}_Bericht.html")
+    jd = asdict(job)
+    jd["deepl_key"] = "***" if job.deepl_key else ""
+    report.write(rep, dict(job=jd, rn="Ergänzung", an="Hauptfassung", ea=ff.describe_audio(ea),
+                           da=ff.describe_audio(da), fmt="wie Hauptfassung", layout="wie Hauptfassung", sr=SR,
+                           bitrate="", res=res, segs=segs, warns=warns, previews=[], out=final,
+                           n_out=int(r["info"]["total"] * SR), n_forced=0,
+                           secs=time.time() - t_start, report_dir=job.out_dir))
+    shutil.rmtree(tmp, ignore_errors=True)
+    for w_ in warns:
+        log("Hinweis: " + w_)
+    res["video_used"] = True
+    for k_ in ("FE16", "FG16", "vE", "vG", "bw2", "masks", "x8e", "x8g"):
         res.pop(k_, None)
     return dict(output=final, report=rep, warnings=warns, segments=segs, res=res, SR=SR, ampel=res["ampel"])

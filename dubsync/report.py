@@ -183,6 +183,33 @@ def write(path, d):
         else:
             body = "<p>Keine messbaren Stellen (kaum gemeinsame Geräusche/Musik).</p>"
         prec_html = "<h2>Genauigkeit (maximale Genauigkeit)</h2>" + body
+    fcut = res.get("fancut")
+    fc_cut_html = ""
+    if fcut:
+        kind = {"progressive": "Vollbilder", "interlaced": "Halbbilder (entflimmert)",
+                "telecine": "Pulldown (entfernt)"}.get(fcut.get("e_kind"), "?")
+        rows_i = "".join(
+            f"<tr><td>{i}</td><td>{fmt_time(x['e0'])} – {fmt_time(x['e1'])}</td><td>{fmt_time(x['t0'])}</td>"
+            f"<td>{x['t1'] - x['t0']:.3f} s</td><td>×{x['speed']:.5f}</td><td>{'ja' if x['ext'] else '–'}</td></tr>"
+            for i, x in enumerate(fcut.get("inserts") or [], 1))
+        m_, e_ = fcut.get("m") or {}, fcut.get("e") or {}
+        cut = (f"Smart-Cut: {fcut['copied'] * 100 / max(1, fcut['frames']):.1f} % der Bilder der Hauptfassung "
+               f"unverändert kopiert" if fcut.get("smart") else "komplett neu kodiert")
+        fc_cut_html = (
+            "<h2>Fan-Cut</h2><dl>"
+            f"<dt>Hauptfassung (Bild)</dt><dd>{html.escape(str(m_.get('codec', '?')).upper())} {m_.get('w')}×{m_.get('h')}, "
+            f"{m_.get('fps', 0):.3f} Bilder/s</dd>"
+            f"<dt>Ergänzung (Bild)</dt><dd>{html.escape(str(e_.get('codec', '?')).upper())} {e_.get('w')}×{e_.get('h')}, "
+            f"{e_.get('fps', 0):.3f} Bilder/s, {kind}</dd>"
+            f"<dt>Schnitt</dt><dd>{cut}, {fcut.get('pieces', 0)} Stück(e), {fcut.get('frames', 0)} Bilder</dd>"
+            f"<dt>Ausschnitt</dt><dd>{html.escape(fcut.get('frame') or '–')}</dd>"
+            f"<dt>Farbe</dt><dd>{'automatisch angeglichen' if fcut.get('color') else 'unverändert'}"
+            f"{' · ' + html.escape(fcut['color_txt']) if fcut.get('color_txt') else ''}</dd>"
+            f"<dt>Länge Fan-Cut</dt><dd>{fmt_time(fcut.get('total', 0))}</dd>"
+            f"<dt>Spuren</dt><dd>{fcut.get('audio', 0)} Tonspur(en), {fcut.get('subs', 0)} Untertitelspur(en)</dd></dl>"
+            "<table><tr><th>#</th><th>aus der Ergänzung</th><th>im Fan-Cut ab</th><th>Länge</th><th>Tempo</th>"
+            f"<th>extern bearbeitet</th></tr>{rows_i or '<tr><td colspan=6>keine</td></tr>'}</table>")
+        un_html = "<p>Fan-Cut: die Hauptfassung wird vollständig verwendet.</p>"
     doc = f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 <title>DubSync {VERSION} – Bericht – {html.escape(os.path.basename(d['out']))}</title>
 <style>
@@ -210,6 +237,7 @@ dt{{font-weight:bold}} audio{{height:28px;width:260px}}
 <h2>Prüfpunkte</h2>
 <p>Stellen, die DubSync nicht eindeutig entscheiden konnte, mit Befund und Entscheidung.</p>
 {ck_html}
+{fc_cut_html}
 <h2>Kontrolle der fertigen Datei</h2>
 {fc_html}
 {tempo_html}

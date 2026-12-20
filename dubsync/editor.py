@@ -15,7 +15,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from . import ff, branding as B, scrollframe as SF, theme as TH
+from . import ff, branding as B, scrollframe as SF, theme as TH, warp as WP
 from .player import MediaPlayer
 from .preview import Preview
 
@@ -60,9 +60,10 @@ def fmt(t, ms=True):
 class Thumbs:
     """Holt kleine Standbilder im Hintergrund (ffmpeg, neueste Anfragen zuerst)."""
 
-    def __init__(self, video, off, tmpdir, width=96):
+    def __init__(self, video, off, tmpdir, width=96, tmap=None, sub="bilder"):
         self.video, self.off, self.w = video, off, width
-        self.dir = os.path.join(tmpdir, "bilder")
+        self.tmap = tmap                # Zeit der Zeitleiste -> Zeit dieser Datei (None = Bild fehlt)
+        self.dir = os.path.join(tmpdir, sub)
         os.makedirs(self.dir, exist_ok=True)
         self.files = {}
         self.imgs = {}
@@ -78,6 +79,11 @@ class Thumbs:
         """key = Zeit (gerundet). Liefert PhotoImage oder None (dann wird es geholt)."""
         if not self.video:
             return None
+        if self.tmap is not None:
+            t = self.tmap(key)
+            if t is None:
+                return None
+            key = (key, round(t, 2))
         im = self.imgs.get(key)
         if im is not None:
             return im
@@ -111,8 +117,9 @@ class Thumbs:
                 continue
             n += 1
             out = os.path.join(self.dir, f"b{self.w}_{n}.png")
+            t = key[1] if isinstance(key, tuple) else key
             try:
-                ff.run([ff.FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, key + self.off):.3f}",
+                ff.run([ff.FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, t + self.off):.3f}",
                         "-i", self.video, "-map", "0:V:0", "-frames:v", "1", "-vf", f"scale={self.w}:-2", out],
                        check=False)
                 ok = os.path.exists(out) and os.path.getsize(out) > 0
@@ -300,6 +307,12 @@ class EditorDialog(tk.Toplevel):
         self.tcurve = self.res.get("tempo_curve") or []
         if self.tcurve:
             self.Y = dict(self.Y, tempo=(268, 290), over=(298, 316), legend=(324, 374))
+        # Fan-Cut: zweite Bildzeile mit dem Bild der Hauptfassung an derselben Stelle
+        self.vm = data.get("video_m") or None
+        if self.vm:
+            self.Y = {k: ((a + 60, b + 60) if k not in ("ruler", "thumbs") else (a, b)) for k, (a, b) in
+                      self.Y.items()}
+            self.Y["mthumbs"] = (82, 136)
         self.segs = [dict(s) for s in data["segs"]]
         for s in self.segs:
             if s["src"] == "de":
@@ -327,6 +340,8 @@ class EditorDialog(tk.Toplevel):
         self.tmp = tmp
         self.pv = Preview(self.job, data["ea"], data["da"], self.res, tmp)
         self.thumbs = Thumbs(self.video, self.voff, self.pv.dir, 96)
+        self.mthumbs = Thumbs(self.vm["path"], self.vm["off"], self.pv.dir, 96, tmap=self._m_time,
+                              sub="bilder_m") if self.vm else None
         self._build()
         self._small = SF.fit_window(self, 1420, 980, 1100, 760)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
@@ -423,7 +438,8 @@ class EditorDialog(tk.Toplevel):
                                         "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen · S = am Zeiger teilen ",
                              padding=4)
         self._tlf = tlf
-        self.cv = tk.Canvas(tlf, height=380 if self.tcurve else 356, highlightthickness=1)
+        self.cv = tk.Canvas(tlf, height=(380 if self.tcurve else 356) + (60 if self.vm else 0),
+                            highlightthickness=1)
         TH.register(self.cv, background="bg", highlightbackground="border")
         TH.on_change(self._theme_changed)
         self.cv.pack(fill="x")
@@ -497,6 +513,15 @@ class EditorDialog(tk.Toplevel):
         if (w, h) != getattr(self, "_vsize", None):
             self._vsize = (w, h)
             self.vframe.config(width=w, height=h)
+
+    def _m_time(self, t):
+        """Zeit der Zeitleiste -> Zeit der Hauptfassung (Tonspur), None in Stellen nur aus der Ergänzung."""
+        for s in self.segs:
+            if s["a"] <= t < s["b"]:
+                if s["src"] != "de":
+                    return None
+                return float(WP.de_raw(self.res, t + s["d"]))
+        return None
 
     # Spuren (y-Bereiche)
     Y = dict(ruler=(0, 18), thumbs=(22, 76), result=(84, 150), de=(162, 198), en=(206, 242), conf=(250, 262),
@@ -608,13 +633,14 @@ class EditorDialog(tk.Toplevel):
                 self.status.config(text="Vorschau bereit.", style="Ok.TLabel")
         if self._thumb_new is None:
             self._thumb_new = 0.0
-        while True:
-            try:
-                self.thumbs.done.get_nowait()
-                if not self._thumb_new:
-                    self._thumb_new = time.time()
-            except queue.Empty:
-                break
+        for th in (self.thumbs, self.mthumbs):
+            while th is not None:
+                try:
+                    th.done.get_nowait()
+                    if not self._thumb_new:
+                        self._thumb_new = time.time()
+                except queue.Empty:
+                    break
         if self._thumb_new and time.time() - self._thumb_new > 0.3 and self.drag is None:
             self._thumb_new = 0.0             # neue Vorschaubilder gesammelt einbauen
             self.redraw()
@@ -694,6 +720,9 @@ class EditorDialog(tk.Toplevel):
             t += step
         labels = dict(thumbs="Bilder", result="Ergebnis", de=f"{self.an}\n(ganze Spur)",
                       en=f"{self.rn}\n(ganze Spur)", conf="Sicherheit", over="Ganzer Film")
+        if self.vm:
+            labels["thumbs"] = f"Bild\n{self.rn}"
+            labels["mthumbs"] = f"Bild\n{self.an}"
         if self.tcurve:
             labels["tempo"] = "Tempo"
         for k, txt in labels.items():
@@ -713,6 +742,17 @@ class EditorDialog(tk.Toplevel):
                 cv.create_image(x, a, image=im, anchor="nw")
             else:
                 cv.create_rectangle(x + 1, a, x + 94, b, fill=TH.c("thumb"), outline="")
+            if self.mthumbs is not None:
+                ma, mb = Y["mthumbs"]
+                imm = self.mthumbs.get(key)
+                if imm is not None:
+                    cv.create_image(x, ma, image=imm, anchor="nw")
+                elif self._m_time(key) is None:
+                    cv.create_rectangle(x + 1, ma, x + 94, mb, fill=TH.c("thumb"), outline="")
+                    cv.create_text(x + 47, (ma + mb) / 2, text="fehlt –\nwird eingesetzt", font=F8,
+                                   fill=TH.c("hint"), justify="center")
+                else:
+                    cv.create_rectangle(x + 1, ma, x + 94, mb, fill=TH.c("thumb"), outline="")
         # Ergebnis
         a, b = Y["result"]
         show_wave = span <= WAVE_SPAN and self.pv.ready
@@ -1458,6 +1498,8 @@ class EditorDialog(tk.Toplevel):
     def _close(self):
         try:
             self.thumbs.stop = True
+            if self.mthumbs is not None:
+                self.mthumbs.stop = True
             self._p().close()
             self.pv.close()
         except Exception as e:      # noqa: BLE001

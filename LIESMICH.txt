@@ -1,4 +1,4 @@
-DubSync – Version 2.2 Test B
+DubSync – Version 2.2 Test C
 =======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -412,6 +412,50 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
 Daten: TMDB, Wikipedia (CC BY-SA), TVmaze (CC BY-SA).
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 
+FAN-CUT (FEHLENDE SZENEN MIT BILD UND TON EINSETZEN)
+----------------------------------------------------
+Oben bei den Quellen: Modus "Fan-Cut". Dann heißen die Felder:
+- Hauptfassung: wird komplett verwendet – Bild, alle Tonspuren, alle Untertitel, Kapitel.
+  Auch Szenen, die nur sie hat, bleiben drin.
+- Ergänzung: liefert nur die Szenen, die der Hauptfassung fehlen – jede, egal wie klein
+  (Bild und Ton). Der Fan-Cut kann also länger werden als beide Dateien.
+Beispiel: deutsche Kinofassung in 1080p als Hauptfassung, längere VHS-Aufnahme als
+Ergänzung. Die Sprache ist egal (deutsch/deutsch, englisch/englisch oder gemischt).
+
+Geprüft wird wie beim Dubben (Analyse, Prüfpunkte, Kontrollfenster, Ampel, Bericht). Im
+Kontrollfenster gibt es zwei Bildzeilen: oben die Ergänzung, darunter die Hauptfassung an
+derselben Stelle ("fehlt – wird eingesetzt" = Szene aus der Ergänzung).
+
+Tonspuren: Jede Tonspur der Hauptfassung wird an den eingesetzten Szenen mit der
+Ergänzungs-Spur derselben Sprache gefüllt (sonst mit der gewählten Spur), im Format der
+Hauptfassung. Tempo (z. B. PAL 25 gegen Kino 23,976) wird an die Hauptfassung angepasst.
+Sind die Sprachen verschieden: Reiter "Sprache & Untertitel" → Forced-Untertitel für die
+eingesetzten Szenen (Sprache der Hauptfassung).
+
+Bild (Reiter "Fan-Cut"):
+- Smart-Cut (Standard): die Hauptfassung wird zwischen Schlüsselbildern unverändert
+  kopiert; neu kodiert werden nur die eingesetzten Szenen und wenige Bilder an jeder
+  Schnittstelle – mit denselben Einstellungen wie die Hauptfassung (H.264/HEVC, Profil,
+  Bildrate, Halbbilder, Farbraum, HDR10). Geht das nicht (z. B. MPEG-2, VC-1, schwankende
+  Bildrate), wird automatisch komplett neu kodiert (Hinweis im Protokoll).
+- Komplett neu kodieren: x264, x265 oder NVENC, Qualität, Tempo, Auflösung, auf Wunsch
+  Halbbilder der Hauptfassung entfernen.
+- Eingesetzte Szenen: Halbbilder/Pulldown werden erkannt und entfernt, Bildrate wird
+  angeglichen (Bilder weglassen/doppeln oder Zwischenbilder berechnen), Ausschnitt und
+  Seitenverhältnis automatisch (oder von Hand: Zoom, Versatz, Seitenverhältnis), schwarze
+  Balken wie in der Hauptfassung, Farbe/Helligkeit automatisch angeglichen, SDR ↔ HDR
+  umgerechnet. Vor dem Schreiben zeigt eine Vorschau beide Bilder nebeneinander zum
+  Prüfen und Nachstellen.
+- Externe Bearbeitung (z. B. VHS-Upscaler): DubSync speichert die eingesetzten Szenen
+  verlustfrei im Ordner "<Name>_Szenen\1_Original", wartet, und übernimmt die Dateien mit
+  gleichem Namen aus "<Name>_Szenen\2_Bearbeitet" (Endung und Bildrate egal).
+- Dolby Vision: die Zusatz-Ebene wird entfernt, HDR10 bleibt.
+Nach dem Schreiben wird die fertige Datei Bild für Bild dekodiert und mit der
+Hauptfassung verglichen; fehlerhafte Stücke werden neu kodiert, notfalls alles.
+Platzbedarf: etwa doppelt so viel wie die Hauptfassung groß ist.
+Ergebnis: <Hauptfassung>.FanCut.mkv (Name änderbar) und der Bericht mit Abschnitt "Fan-Cut".
+
+
 KONTROLLE DER FERTIGEN DATEI
 ----------------------------
 Nach dem Schreiben liest DubSync die fertige Datei noch einmal ein und prüft:
@@ -517,6 +561,11 @@ KOMMANDOZEILE (ohne Fenster)
         [--no-video] [--no-video-hw] [--not-tv] [--debug]
         [--no-mkv | --auch-tonspur] [--teile list|exact|fast] [--fanedit] [--no-upmix]
         [--max]
+   Fan-Cut (--de = Hauptfassung, --en = Ergänzung):
+   .venv\Scripts\python.exe -m dubsync --fancut --de haupt.mkv --en ergaenzung.mkv --out Zielordner
+        [--fc-full] [--fc-encoder x264|x265|nvenc_h264|nvenc_hevc] [--fc-crf 18]
+        [--fc-preset slow] [--fc-res 1080] [--fc-deint auto|bwdif|ivtc|off] [--fc-interp]
+        [--fc-manual zoom,dx,dy,seitenverh.] [--fc-no-color] [--fc-no-bars]
    Fertige Datei prüfen (und mit --repair eine reparierte Kopie anlegen):
    .venv\Scripts\python.exe -m dubsync --check-file film.mkv [--repair]
 
