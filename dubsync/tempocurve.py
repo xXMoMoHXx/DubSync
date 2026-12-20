@@ -106,21 +106,96 @@ def _second(cv, k, excl):
 # ---------------------------------------------------------------------------
 # 1. Verfolgen
 # ---------------------------------------------------------------------------
-def track(CE, CG, maxshift, max_mode, progress=None, s_hint=1.0):
+_DEC = {}
+
+
+def _dec4(C):
+    """Merkmale auf ¼ der Bildrate (Mittel aus je 4) – für die weite Neusuche."""
+    key = (id(C), C.shape)
+    if key not in _DEC:
+        _DEC.clear()
+        n = C.shape[1] // 4 * 4
+        _DEC[key] = C[:, :n].reshape(C.shape[0], -1, 4).mean(2).astype(np.float32)
+    return _DEC[key]
+
+
+def _acquire_fast(win, CG, lo, hi, coarse):
+    """Weite Neusuche in zwei Stufen: erst auf ¼ Bildrate über alle Tempi, dann an der besten Stelle mit voller
+    Auflösung nachsuchen. Eindeutigkeit (Abstand zur zweitbesten Stelle) wie bei der vollen Suche."""
+    G4 = _dec4(CG)
+    W = win.Ec.shape[1] // 4 * 4
+    w4 = _Win.__new__(_Win)
+    w4.Ec = win.Ec[:, :W].reshape(win.Ec.shape[0], -1, 4).mean(2)
+    w4.Ec = w4.Ec - w4.Ec.mean(1, keepdims=True)
+    w4.cache, w4.ok = {}, True
+    b = _search(w4, G4, coarse, lo // 4, hi // 4)
+    if not b or b[2] < THR_ACQ - 0.05:
+        return None
+    k = int(round(b[0] - b[3]))
+    if b[2] - _second(b[4], k, 25) < 0.06:
+        return None
+    g, s = b[0] * 4, b[1]
+    sc = np.arange(s - 0.01, s + 0.01 + 1e-9, 0.002)
+    f = _search(win, CG, sc, int(g) - 60, int(g) + 60)
+    return f if f and f[2] >= THR_ACQ else None
+
+
+def _acquire(win, CG, e, s_hint, lo, hi, coarse, fast=False):
+    if fast and hi - lo > 24000:
+        return _acquire_fast(win, CG, lo, hi, coarse)
+    b = _search(win, CG, coarse, lo, hi)
+    if b and b[2] >= THR_ACQ:
+        k = int(round(b[0] - b[3]))
+        if b[2] - _second(b[4], k, 100) >= 0.06:
+            return b
+    return None
+
+
+def _refine_pt(win, CG, P, e, W, found):
+    """Tempo verfeinern und als Punkt (tE, tG, s, v) liefern."""
+    g, s, v = found[0], found[1], found[2]
+    sc = np.arange(s - P["fgrid"], s + P["fgrid"] + 1e-9, P["fstep"])
+    b = _search(win, CG, sc, g - 20, g + 20)
+    if b and b[2] >= v:
+        g, s, v = b[0], b[1], b[2]
+    return (e, g, s, v)
+
+
+def _local(win, CG, P, e, pred, s0, R):
+    sc = np.arange(s0 - P["grid"], s0 + P["grid"] + 1e-9, P["gstep"])
+    sc = sc[(sc >= S_MIN) & (sc <= S_MAX)]
+    b = _search(win, CG, sc, pred - R, pred + R)
+    return b if b and b[2] >= THR_TRACK else None
+
+
+def _track_range(CE, CG, maxshift, max_mode, e_from, e_to, keep_from, keep_to, s_hint=1.0, progress=None,
+                 init=None, step=None, raw_out=False):
+    """Verfolgen über die Fenster-Anfänge e_from..e_to (Merkmalsbilder); geliefert werden nur Treffer mit
+    keep_from <= e < keep_to. Normal: jedes Fenster im Abstand STEP. Maximale Genauigkeit: erst grob (3×STEP),
+    dann fein (STEP) nur dort, wo sich das Tempo ändert, die Lage knickt, die Übereinstimmung schwach ist oder
+    eine Lücke beginnt/endet – bei gleichmäßigem Tempo bringen die Zwischenfenster nichts (die Feinmessung
+    danach misst ohnehin jede Sekunde nach)."""
     P = PARAMS[bool(max_mode)]
     W, STEP = P["W"], P["STEP"]
+    dense = bool(max_mode) and step is None
+    CSTEP = step or (3 * STEP if max_mode else STEP)
     nE = CE.shape[1]
-    starts = list(range(0, max(1, nE - W), STEP))
-    pts = []
-    last = None                  # (e, g, s)
+    last_e = max(1, nE - W)
+    e_from = max(0, (e_from // CSTEP) * CSTEP)
+    starts = list(range(e_from, min(e_to, last_e), CSTEP))
+    coarse_pts = []              # (e, g, s, v) oder (e, None)
+    last = init                  # (e, g, s): Startpunkt aus dem Gerüst (mehrere Kerne) – spart die teure Neusuche
     lost = 0
     n_acq = 0
+    n_try = 0                    # Neusuchen seit dem letzten Treffer (maximale Genauigkeit: gestuft)
     coarse = np.arange(S_MIN, S_MAX + 1e-9, 0.01)
+    acq_every = max(1, int(round(4500 / CSTEP)))      # Neusuche nach etwa 45 s ohne Treffer
+    total = len(starts) * (1.6 if dense else 1.0)
     for wi, e in enumerate(starts):
         if ff.CANCEL.is_set():
             raise ff.Cancelled()
         if progress and wi % 20 == 0:
-            progress(wi / len(starts))
+            progress(wi / max(1, total))
         win = _Win(CE, e, W)
         if not win.ok:
             continue
@@ -129,47 +204,249 @@ def track(CE, CG, maxshift, max_mode, progress=None, s_hint=1.0):
             e0, g0, s0 = last
             pred = g0 + (e - e0) * s0
             R = min(3000, P["R"] + int(0.03 * (e - e0)))
-            sc = np.arange(s0 - P["grid"], s0 + P["grid"] + 1e-9, P["gstep"])
-            sc = sc[(sc >= S_MIN) & (sc <= S_MAX)]
-            b = _search(win, CG, sc, pred - R, pred + R)
-            if b and b[2] >= THR_TRACK:
-                found = b
-            elif lost >= 1:
+            found = _local(win, CG, P, e, pred, s0, R)
+            if found is None and lost >= 1:
                 # nach einer Lücke (Schnitt, Werbung): weiter um die erwartete Lage suchen (±60 s)
                 b = _search(win, CG, [s0 - 0.01, s0, s0 + 0.01], pred - 6000, pred + 6000)
                 if b and b[2] >= THR_ACQ:
                     k = int(round(b[0] - b[3]))
                     if b[2] - _second(b[4], k, 100) >= 0.06:
                         found = b
-        if found is None and (last is None or lost % 15 == 14) and n_acq < 400:
+        if found is None and (last is None or lost % acq_every == acq_every - 1) and n_acq < 400:
             n_acq += 1
-            b = _search(win, CG, coarse, e * s_hint - maxshift, e * s_hint + maxshift)
-            if b and b[2] >= THR_ACQ:
-                k = int(round(b[0] - b[3]))
-                if b[2] - _second(b[4], k, 100) >= 0.06:
-                    found = b
+            if max_mode and last is not None and n_try % 3 != 2:
+                # gestufte Neusuche: erst ±3 min um die erwartete Lage und nahe am bisherigen Tempo, nur jedes dritte
+                # Mal den ganzen Bereich mit allen Tempi
+                e0, g0, s0 = last
+                pred = g0 + (e - e0) * s0
+                near = coarse[np.abs(coarse - s0) <= 0.035]
+                found = _acquire(win, CG, e, s_hint, pred - 18000, pred + 18000, near if len(near) else coarse)
+            else:
+                found = _acquire(win, CG, e, s_hint, e * s_hint - maxshift, e * s_hint + maxshift, coarse,
+                                 fast=bool(max_mode))
+            n_try += 1
         if found is None:
             lost += 1
+            coarse_pts.append((e, None))
             continue
-        # Tempo verfeinern
-        g, s, v = found[0], found[1], found[2]
-        sc = np.arange(s - P["fgrid"], s + P["fgrid"] + 1e-9, P["fstep"])
-        b = _search(win, CG, sc, g - 20, g + 20)
-        if b and b[2] >= v:
-            g, s, v = b[0], b[1], b[2]
+        pt = _refine_pt(win, CG, P, e, W, found)
         lost = 0
-        last = (e, g, s)
-        tE = (e + W / 2) / FPS + T0
-        tG = (g + W * s / 2) / FPS + T0
-        pts.append((tE, tG, s, v))
+        n_try = 0
+        last = (e, pt[1], pt[2])
+        coarse_pts.append(pt)
+    raw = [c for c in coarse_pts if c[1] is not None]
+    if dense:
+        raw += _densify(CE, CG, P, coarse_pts, CSTEP, progress, len(starts), total)
+    if raw_out:
+        return sorted(raw)
+    out = []
+    for e, g, s, v in sorted(raw):
+        if keep_from <= e < keep_to:
+            out.append(((e + W / 2) / FPS + T0, (g + W * s / 2) / FPS + T0, s, v))
     if progress:
         progress(1.0)
-    return pts
+    return out
+
+
+DENSE_DS = 0.004                 # Tempo-Änderung zwischen zwei groben Fenstern, ab der fein nachgemessen wird
+#                                  (Messrauschen bei festem Tempo: Median 0,0008, 90 % unter 0,002)
+DENSE_DG = 0.8                   # Krümmung der Lage in Merkmalsbildern (festes Tempo: Median 0,25)
+DENSE_V = 0.6                    # schwache Übereinstimmung
+DENSE_PAD = 1                    # so viele grobe Abschnitte davor/danach ebenfalls fein
+
+
+def _densify(CE, CG, P, cpts, CSTEP, progress, n0, total):
+    W, STEP = P["W"], P["STEP"]
+    k_sub = CSTEP // STEP
+    extra = []
+    by_e = {c[0]: c for c in cpts}
+    # Abschnitte (zwischen zwei groben Treffern), die fein nachgemessen werden – plus je ein Abschnitt davor und
+    # danach, damit die Glättung an Tempo-Sprüngen genug Punkte auf beiden Seiten hat
+    def curv(e):
+        """Krümmung der Lage an e (zweite Differenz über die Nachbarn) – bei gleichbleibendem Tempo ≈ 0."""
+        a, b, c = by_e.get(e - CSTEP), by_e.get(e), by_e.get(e + CSTEP)
+        if a is None or b is None or c is None or a[1] is None or b[1] is None or c[1] is None:
+            return 0.0
+        return abs(c[1] - 2 * b[1] + a[1])
+    need = set()
+    for c in cpts:
+        nx = by_e.get(c[0] + CSTEP)
+        if c[1] is None or nx is None or nx[1] is None:
+            continue
+        if (abs(nx[2] - c[2]) > DENSE_DS or max(curv(c[0]), curv(nx[0])) > DENSE_DG or
+                min(c[3], nx[3]) < DENSE_V):
+            need.add(c[0])
+    near_gap = {c[0] for c in cpts if c[1] is not None and (
+        by_e.get(c[0] + CSTEP) is None or by_e[c[0] + CSTEP][1] is None or
+        by_e.get(c[0] - CSTEP) is None or by_e[c[0] - CSTEP][1] is None)}
+    grow = set()
+    for e in need | near_gap:
+        for d in range(-DENSE_PAD, DENSE_PAD + 1):
+            grow.add(e + d * CSTEP)
+    need |= grow
+    for i, c in enumerate(cpts):
+        if progress and i % 20 == 0:
+            progress((n0 + 0.6 * n0 * i / max(1, len(cpts))) / max(1, total))
+        if ff.CANCEL.is_set():
+            raise ff.Cancelled()
+        if c[1] is None:
+            continue
+        nx = by_e.get(c[0] + CSTEP)
+        pv = by_e.get(c[0] - CSTEP)
+        todo = []                # (e, pred_g, s, R, Abbruch bei Fehlschlag)
+        e0, g0, s0, v0 = c
+        if nx is not None and nx[1] is not None:
+            e1, g1, s1, v1 = nx
+            if e0 in need:
+                for k in range(1, k_sub):
+                    sk = s0 + (s1 - s0) * k / k_sub
+                    ek = e0 + k * STEP
+                    todo.append((ek, g0 + (ek - e0) * (s0 + sk) / 2, sk, P["R"], False))
+        elif c[0] + CSTEP < CE.shape[1] - W:
+            # danach kein Treffer (Lücke, Schnitt): vorwärts bis zum Lückenrand
+            for k in range(1, k_sub):
+                ek = e0 + k * STEP
+                todo.append((ek, g0 + (ek - e0) * s0, s0, P["R"], True))
+        if (pv is None or pv[1] is None) and c[0] - CSTEP >= 0:
+            # davor kein Treffer: rückwärts bis zum Lückenrand
+            for k in range(1, k_sub):
+                ek = e0 - k * STEP
+                todo.append((ek, g0 - (e0 - ek) * s0, s0, P["R"], True))
+        stop_dir = set()
+        for ek, pred, sk, R, edge in todo:
+            dirn = ek > e0
+            if edge and dirn in stop_dir:
+                continue
+            win = _Win(CE, ek, W)
+            if not win.ok:
+                continue
+            b = _local(win, CG, P, ek, pred, sk, R)
+            if b is None:
+                if edge:
+                    stop_dir.add(dirn)       # Lückenrand gefunden
+                continue
+            extra.append(_refine_pt(win, CG, P, ek, W, b))
+    return extra
 
 
 # ---------------------------------------------------------------------------
-# 2. Ketten
+# Verfolgen auf allen Prozessorkernen
 # ---------------------------------------------------------------------------
+PAR_MIN_WINDOWS = 1200           # erst ab etwa 20 min (normal) bzw. 60 min Fenster-Abstand 1 s: sonst lohnt es nicht
+_FORCE_PAR = None                # nur für Tests: Anzahl Prozesse erzwingen
+
+
+def _workers():
+    import os
+    n = os.cpu_count() or 1
+    return max(1, min(8, n - 1 if n > 2 else n))
+
+
+def _par_worker(a):
+    """Läuft in einem eigenen Prozess: Merkmale aus dem gemeinsamen Speicher lesen, Abschnitt verfolgen."""
+    from multiprocessing import shared_memory
+    (nE_, nG_, shape_e, shape_g, maxshift, mx, e_from, e_to, kf, kt, s_hint, init) = a
+    me = shared_memory.SharedMemory(name=nE_)
+    mg = shared_memory.SharedMemory(name=nG_)
+    try:
+        CE = np.ndarray(shape_e, dtype=np.float32, buffer=me.buf)
+        CG = np.ndarray(shape_g, dtype=np.float32, buffer=mg.buf)
+        return _track_range(CE, CG, maxshift, mx, e_from, e_to, kf, kt, s_hint, init=init)
+    finally:
+        del CE, CG
+        me.close()
+        mg.close()
+
+
+def track(CE, CG, maxshift, max_mode, progress=None, s_hint=1.0):
+    P = PARAMS[bool(max_mode)]
+    W = P["W"]
+    CSTEP = 3 * P["STEP"] if max_mode else P["STEP"]
+    nE = CE.shape[1]
+    n_win = max(1, nE - W) // CSTEP
+    import os
+    env = os.environ.get("DUBSYNC_KERNE", "").strip()      # z. B. 1 = nur ein Kern (zum Vergleichen)
+    forced = _FORCE_PAR or (int(env) if env.isdigit() and int(env) > 0 else None)
+    nw = forced or (_workers() if n_win >= PAR_MIN_WINDOWS // (3 if max_mode else 1) else 1)
+    if nw > 1:
+        try:
+            return _track_parallel(CE, CG, maxshift, max_mode, progress, s_hint, nw, CSTEP)
+        except ff.Cancelled:
+            raise
+        except Exception as e:      # noqa: BLE001
+            ff.dbg(f"[Tempo] Verfolgen auf mehreren Kernen nicht möglich ({e}) – auf einem Kern")
+    return _track_range(CE, CG, maxshift, max_mode, 0, nE, 0, nE, s_hint, progress)
+
+
+def _track_parallel(CE, CG, maxshift, max_mode, progress, s_hint, nw, CSTEP):
+    import multiprocessing as mp
+    import time
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    from multiprocessing import shared_memory
+    nE = CE.shape[1]
+    n_chunks = nw * 4
+    span = -(-max(1, nE) // (n_chunks * CSTEP)) * CSTEP
+    OV = 2 * CSTEP               # Vor- und Nachlauf je zwei Fenster: das Feinmessen an den Abschnittsgrenzen
+    #                              entscheidet dann mit denselben Nachbarn wie auf einem Kern
+    CE = np.ascontiguousarray(CE, dtype=np.float32)
+    CG = np.ascontiguousarray(CG, dtype=np.float32)
+    me = shared_memory.SharedMemory(create=True, size=max(1, CE.nbytes))
+    mg = shared_memory.SharedMemory(create=True, size=max(1, CG.nbytes))
+    pool = None
+    try:
+        np.ndarray(CE.shape, np.float32, buffer=me.buf)[:] = CE
+        np.ndarray(CG.shape, np.float32, buffer=mg.buf)[:] = CG
+        # Gerüst: alle 30 s ein Treffer (auf einem Kern, schnell) – jeder Abschnitt startet am letzten Gerüst-Punkt
+        # davor, statt selbst im ganzen Film neu zu suchen
+        t_g = time.time()
+        skel = _track_range(CE, CG, maxshift, max_mode, 0, nE, 0, nE, s_hint, step=10 * CSTEP, raw_out=True,
+                            progress=(lambda f: progress(0.1 * f)) if progress else None)
+        ff.dbg(f"[Tempo] Gerüst: {len(skel)} Punkte in {time.time() - t_g:.1f} s")
+        jobs = []
+        for k in range(n_chunks):
+            kf, kt = k * span, min(nE, (k + 1) * span)
+            if kf >= nE:
+                break
+            e_start = max(0, kf - (OV if k else 0))
+            prev = [q for q in skel if q[0] <= e_start]
+            init = (prev[-1][0], prev[-1][1], prev[-1][2]) if prev else None
+            jobs.append((me.name, mg.name, CE.shape, CG.shape, maxshift, max_mode, e_start, kt + OV + 1, kf, kt,
+                         s_hint, init))
+        ctx = mp.get_context("spawn")
+        t0 = time.time()
+        # ProcessPoolExecutor meldet abgestürzte/nicht startbare Prozesse (BrokenProcessPool) statt endlos zu warten
+        pool = ProcessPoolExecutor(max_workers=nw, mp_context=ctx)
+        futs = [pool.submit(_par_worker, j) for j in jobs]
+        out = []
+        pending = set(futs)
+        while pending:
+            done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            if ff.CANCEL.is_set():
+                raise ff.Cancelled()
+            for f in done:
+                out.extend(f.result())          # Fehler im Prozess -> Ausnahme -> ein Kern
+            if progress:
+                progress(0.1 + 0.9 * (len(jobs) - len(pending)) / len(jobs))
+        pool.shutdown(wait=True)
+        pool = None
+        ff.dbg(f"[Tempo] Verfolgt auf {nw} Kernen in {len(jobs)} Abschnitten: {time.time() - t0:.1f} s")
+        if progress:
+            progress(1.0)
+        return sorted(out)
+    finally:
+        if pool is not None:
+            for p_ in list(getattr(pool, "_processes", {}).values()):
+                try:
+                    p_.terminate()
+                except Exception:      # noqa: BLE001
+                    pass
+            pool.shutdown(wait=False, cancel_futures=True)
+        me.close()
+        me.unlink()
+        mg.close()
+        mg.unlink()
+
+
 def chains(pts, max_mode):
     pts = sorted(pts)
     out = []

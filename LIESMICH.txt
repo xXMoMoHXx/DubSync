@@ -1,4 +1,4 @@
-DubSync – Version 2.2 Test C
+DubSync – Version 2.2 Test D
 =======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -354,7 +354,11 @@ Zielordner an (bei 90 Minuten 5.1 etwa 2–4 GB, wird danach gelöscht).
 MAXIMALE GENAUIGKEIT (neu in 2.2)
 ---------------------------------
 "3. Optionen" → "Maximale Genauigkeit (sehr langsam)". Dann:
-- Tempo-Verlauf wird immer geprüft, viel dichter (Fenster jede Sekunde) und feiner.
+- Tempo-Verlauf wird immer geprüft und feiner: erst alle 3 Sekunden, dann jede Sekunde
+  überall dort, wo sich das Tempo ändert, die Übereinstimmung schwach ist oder eine Szene
+  anfängt/aufhört. Ab etwa 20 Minuten Film laufen dabei alle Prozessorkerne gleichzeitig
+  (seit 2.2 Test D; mit der Umgebungsvariable DUBSYNC_KERNE=1 nur ein Kern). Klappt das
+  nicht, wird automatisch auf einem Kern gerechnet.
 - Tempo-Erkennung mit 120 statt 40 Messstellen, Feinabgleich alle 5 statt 20 Sekunden.
 - Bildabgleich Bild für Bild in der vollen Bildrate der Datei (bis 60 Bilder/s).
 - Jedes Stück der anzupassenden Spur wird jede Sekunde gegen die Referenz nachgemessen;
@@ -365,7 +369,7 @@ MAXIMALE GENAUIGKEIT (neu in 2.2)
   messbar, z. B. nur Dialog ohne gemeinsame Geräusche).
 - Bericht: Abschnitt "Genauigkeit" mit Median, 95-%-Wert, größter Abweichung und den
   schlechtesten Stellen.
-Dauer: etwa drei- bis zehnmal so lange wie normal.
+Dauer: etwa zwei- bis fünfmal so lange wie normal (seit 2.2 Test D deutlich schneller).
 
 NAME SUCHEN (neu in 2.1)
 ------------------------

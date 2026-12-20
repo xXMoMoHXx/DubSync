@@ -3,6 +3,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dubsync.launcher import main  # noqa: E402
-
-main()
+if __name__ == "__main__":       # nötig für Hilfsprozesse (mehrere Prozessorkerne): sie laden diese Datei erneut
+    import multiprocessing
+    multiprocessing.freeze_support()
+    from dubsync.launcher import main
+    main()
