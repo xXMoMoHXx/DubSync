@@ -163,13 +163,13 @@ def _workers():
     return max(1, min(16, (os.cpu_count() or 2) - 1))
 
 
-def detect_tempo(CE, CG, maxshift, log, hint=None):
+def detect_tempo(CE, CG, maxshift, log, hint=None, n_pos=40):
     """Tempo-Unterschied finden. hint: Verhältnis der Bildraten (anzupassend / Referenz) aus den Dateien –
     dieser Kandidat und seine nahen Nachbarn werden zuerst geprüft; liegt er klar vorn, entfallen die übrigen.
     Die 40 Messstellen je Kandidat laufen parallel auf allen Prozessorkernen."""
     from concurrent.futures import ThreadPoolExecutor
     nE = CE.shape[1]
-    positions = np.linspace(CHUNK, max(CHUNK, nE - 2 * CHUNK), 40).astype(int)
+    positions = np.linspace(CHUNK, max(CHUNK, nE - 2 * CHUNK), n_pos).astype(int)
     cands = list(TEMPO_CANDIDATES)
     hint_r = None
     if hint:

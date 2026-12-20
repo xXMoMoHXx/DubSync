@@ -21,6 +21,7 @@ from .preview import Preview
 
 COL = dict(de="#2f6fd6", de2="#8fb6f0", en="#d63a3a", sil="#f2c230")
 CONF = dict(g="#4caf50", y="#f2c230", r="#d63a3a")
+TEMPO_CLR = "#9c4dcc"
 SNAP_S = 0.25          # Einrasten: leiseste Stelle in ±0,25 s
 MIN_S = 0.04           # kürzestes Stück
 WAVE_SPAN = 90.0       # Wellenformen im Detail und Bearbeiten der ganzen Spuren ab dieser Zoomstufe (Sekunden)
@@ -295,6 +296,10 @@ class EditorDialog(tk.Toplevel):
         self.job, self.res = data["job"], data["res"]
         self.rn, self.an = data.get("rn", "Referenz"), data.get("an", "Deutsch")
         self.E = self.res["E_dur"]
+        # Tempo-Kurve (schwankendes Tempo) bekommt eine eigene Zeile unter „Sicherheit“
+        self.tcurve = self.res.get("tempo_curve") or []
+        if self.tcurve:
+            self.Y = dict(self.Y, tempo=(268, 290), over=(298, 316), legend=(324, 374))
         self.segs = [dict(s) for s in data["segs"]]
         for s in self.segs:
             if s["src"] == "de":
@@ -418,7 +423,7 @@ class EditorDialog(tk.Toplevel):
                                         "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen · S = am Zeiger teilen ",
                              padding=4)
         self._tlf = tlf
-        self.cv = tk.Canvas(tlf, height=356, highlightthickness=1)
+        self.cv = tk.Canvas(tlf, height=380 if self.tcurve else 356, highlightthickness=1)
         TH.register(self.cv, background="bg", highlightbackground="border")
         TH.on_change(self._theme_changed)
         self.cv.pack(fill="x")
@@ -689,6 +694,8 @@ class EditorDialog(tk.Toplevel):
             t += step
         labels = dict(thumbs="Bilder", result="Ergebnis", de=f"{self.an}\n(ganze Spur)",
                       en=f"{self.rn}\n(ganze Spur)", conf="Sicherheit", over="Ganzer Film")
+        if self.tcurve:
+            labels["tempo"] = "Tempo"
         for k, txt in labels.items():
             a, b = Y[k]
             cv.create_text(6, (a + b) / 2, text=txt, anchor="w", font=F8, fill=TH.c("label"))
@@ -778,6 +785,21 @@ class EditorDialog(tk.Toplevel):
                 continue
             cv.create_rectangle(max(X0, self.t2x(s["a"])), a, min(W - 8, self.t2x(s["b"])), b,
                                 fill=CONF[self._conf(s)], outline="")
+        # Maximale Genauigkeit: Sicherheit je Sekunde (nachgemessen) in den Stücken der anzupassenden Spur
+        fine = self.res.get("confidence")
+        if fine:
+            lv = {2: "g", 1: "y", 0: "r"}
+            for s in self.segs:
+                if s["src"] != "de" or s["b"] < v0 or s["a"] > v1 or self._conf(s) == "r":
+                    continue
+                for c0, c1, l_ in fine:
+                    x0_, x1_ = max(c0, s["a"], v0), min(c1, s["b"], v1)
+                    if x1_ > x0_ and l_ in lv:
+                        cv.create_rectangle(max(X0, self.t2x(x0_)), a, min(W - 8, self.t2x(x1_)), b,
+                                            fill=CONF[lv[l_]], outline="")
+        # Tempo-Kurve
+        if self.tcurve:
+            self._draw_tempo(cv, W, X0, v0, v1)
         # Übersicht
         a, b = Y["over"]
         fx = lambda t: X0 + t / self.E * (W - 8 - X0)      # noqa: E731
@@ -796,7 +818,12 @@ class EditorDialog(tk.Toplevel):
         cv.create_polygon(lx, ly - 5, lx + 10, ly - 5, lx + 5, ly + 3, fill=TH.c("mark"))
         cv.create_text(lx + 16, ly, text="Übergang", anchor="w", font=F8, fill=TH.c("fg"))
         lx += 90
-        for c, txt in (("g", "sicher"), ("y", "mittel"), ("r", "unsicher")):
+        if self.tcurve:
+            cv.create_line(lx, ly, lx + 16, ly - 4, fill=TEMPO_CLR, width=2)
+            cv.create_text(lx + 21, ly, text="Tempo-Kurve", anchor="w", font=F8, fill=TH.c("fg"))
+            lx += 105
+        for c, txt in (("g", "sicher"), ("y", "mittel"),
+                       ("r", "unsicher / nicht messbar" if self.res.get("confidence") else "unsicher")):
             cv.create_rectangle(lx, ly - 6, lx + 16, ly + 6, fill=CONF[c], outline="")
             cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8, fill=TH.c("fg"))
             lx += 80
@@ -808,6 +835,30 @@ class EditorDialog(tk.Toplevel):
             r = cv.create_rectangle(bx[0] - 4, bx[1] - 2, bx[2] + 4, bx[3] + 2, fill=TH.c("tip"), outline=TH.c("tip_line"))
             cv.tag_lower(r, it)
         self._update_time(self._p().time())
+
+    def _draw_tempo(self, cv, W, X0, v0, v1):
+        """Tempo der anzupassenden Fassung (wie viel schneller als die Referenz) als Linie."""
+        a, b = self.Y["tempo"]
+        cv.create_rectangle(X0, a, W - 8, b, fill=TH.c("lane"), outline=TH.c("lane_line"))
+        ks = [k for _, k in self.tcurve]
+        lo, hi = min(ks), max(ks)
+        if hi - lo < 0.002:
+            lo, hi = lo - 0.001, hi + 0.001
+        yk = lambda k: b - 3 - (k - lo) / (hi - lo) * (b - a - 6)      # noqa: E731
+        if lo < 1.0 < hi:                                             # Normaltempo gestrichelt
+            cv.create_line(X0, yk(1.0), W - 8, yk(1.0), fill=TH.c("lane_line"), dash=(3, 3))
+        pts = []
+        step = max(1, int(len(self.tcurve) / max(1, (W - X0) / 2) * (v1 - v0) / max(1e-9, self.E)))
+        for t, k in self.tcurve[::step]:
+            if v0 - 2 <= t <= v1 + 2:
+                pts += [min(W - 8, max(X0, self.t2x(t))), yk(k)]
+        if len(pts) >= 4:
+            cv.create_line(*pts, fill=TEMPO_CLR, width=2)
+        it = cv.create_text(X0 + 6, (a + b) / 2, text=f"{lo:.3f}–{hi:.3f}".replace(".", ","), anchor="w",
+                            font=F8, fill=TH.c("label"))
+        bx = cv.bbox(it)
+        r = cv.create_rectangle(bx[0] - 2, bx[1], bx[2] + 2, bx[3], fill=TH.c("lane"), outline="")
+        cv.tag_lower(r, it)
 
     def _draw_lanes_overview(self, cv, W, X0, v0, v1):
         """Übersicht der beiden ganzen Spuren bei großem Zoom: Lautstärkeverlauf, farbig wo sie im Ergebnis

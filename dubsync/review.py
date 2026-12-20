@@ -378,7 +378,10 @@ class ReviewDialog(tk.Toplevel):
             self._set_img("e", None, "kein Video")
         if fi.get("de_video") and d is not None:
             ratio = fi.get("ratio", 1.0) or 1.0
-            self._req("g", fi["de_video"], (t + d) / ratio + fi.get("de_off", 0.0))
+            x = t + d
+            if fi.get("de_map") is not None:        # schwankendes Tempo: entzerrte Zeit -> Zeit der Datei
+                x = float(fi["de_map"].w2x(x))
+            self._req("g", fi["de_video"], x / ratio + fi.get("de_off", 0.0))
         else:
             self._set_img("g", None, "kein Video" if not fi.get("de_video") else f"an dieser Stelle {self.rn}-Ton")
 

@@ -37,19 +37,30 @@ def fps_of(video_info, default=25.0):
 # ---------------------------------------------------------------------------
 # Teile bestimmen
 # ---------------------------------------------------------------------------
-def parts_result(segs, ref_path, ref_off, adj_path, adj_off, ratio, labels=("Referenz", "Anzupassen")):
-    """Stücke der fertigen Fassung. Zeiten: rec = Zeit der neuen Spur; src = Zeit in der Quelldatei.
-    ref_off: Zeit der neuen Spur → Zeit in der Referenz-Datei (Versatz); adj: Datei-Zeit = (t + d) / ratio + adj_off.
-    speed = Wiedergabe-Faktor der Quelle (1 = normal)."""
+def _adj_fn(ratio, adj_off, adj_time):
     r = float(ratio)
+    return adj_time or (lambda x: x / r + adj_off)
+
+
+def parts_result(segs, ref_path, ref_off, adj_path, adj_off, ratio, labels=("Referenz", "Anzupassen"),
+                 adj_time=None, adj_audio=None):
+    """Stücke der fertigen Fassung. Zeiten: rec = Zeit der neuen Spur; src = Zeit in der Quelldatei.
+    ref_off: Zeit der neuen Spur → Zeit in der Referenz-Datei (Versatz); adj: Datei-Zeit = (t + d) / ratio + adj_off
+    (bei schwankendem Tempo: adj_time(t + d)). speed = Wiedergabe-Faktor der Quelle (1 = normal; bei schwankendem
+    Tempo der Mittelwert des Stücks). adj_audio: Tonquelle im Takt der neuen Spur (entzerrt) – dann exakt."""
+    fn = _adj_fn(ratio, adj_off, adj_time)
     out = []
     for s in segs:
         a, b = float(s["a"]), float(s["b"])
         if b - a < 1e-3:
             continue
         if s["src"] == "de":
-            out.append(dict(kind="adj", label=labels[1], path=adj_path, rec_in=a, rec_out=b,
-                            src_in=(a + s["d"]) / r + adj_off, src_out=(b + s["d"]) / r + adj_off, speed=1.0 / r))
+            si, so = float(fn(a + s["d"])), float(fn(b + s["d"]))
+            p = dict(kind="adj", label=labels[1], path=adj_path, rec_in=a, rec_out=b,
+                     src_in=si, src_out=so, speed=(so - si) / (b - a))
+            if adj_audio:
+                p.update(apath=adj_audio, a_in=a + s["d"])
+            out.append(p)
         else:
             out.append(dict(kind="ref" if s["src"] == "en" else "sil",
                             label=labels[0] if s["src"] == "en" else "Stille", path=ref_path, rec_in=a, rec_out=b,
@@ -59,11 +70,18 @@ def parts_result(segs, ref_path, ref_off, adj_path, adj_off, ratio, labels=("Ref
     return out
 
 
-def parts_fanedit(segs, ref_path, ref_off, adj_path, adj_off, ratio, adj_dur, labels=("Referenz", "Anzupassen")):
+def parts_fanedit(segs, ref_path, ref_off, adj_path, adj_off, ratio, adj_dur, labels=("Referenz", "Anzupassen"),
+                  adj_time=None, adj_audio=None):
     """Zeitleiste der anzupassenden Fassung (in ihrer Tempo-angepassten Zeit G): wo sie zur Referenz passt,
     Bild der Referenz; dazwischen (nur in der anzupassenden Fassung) ihr eigenes Bild. Ton: immer der der
-    anzupassenden Fassung (eigene Spur in der Schnittliste)."""
-    r = float(ratio)
+    anzupassenden Fassung (eigene Spur in der Schnittliste) – bei schwankendem Tempo die entzerrte Spur
+    adj_audio (läuft genau im Takt der Zeitleiste)."""
+    fn = _adj_fn(ratio, adj_off, adj_time)
+
+    def adj_part(g0, g1):
+        si, so = float(fn(g0)), float(fn(g1))
+        return dict(kind="adj", label=labels[1], path=adj_path, rec_in=g0, rec_out=g1, src_in=si, src_out=so,
+                    speed=(so - si) / max(1e-6, g1 - g0))
     cover = sorted(((s["a"] + s["d"], s["b"] + s["d"], s["a"]) for s in segs if s["src"] == "de"),
                    key=lambda x: x[0])
     out, g = [], 0.0
@@ -71,8 +89,7 @@ def parts_fanedit(segs, ref_path, ref_off, adj_path, adj_off, ratio, adj_dur, la
         if g1 <= g + 1e-3:
             continue                                    # schon abgedeckt (doppelt verwendete Stelle)
         if g0 > g + 0.04:                               # nur in der anzupassenden Fassung
-            out.append(dict(kind="adj", label=labels[1], path=adj_path, rec_in=g, rec_out=g0,
-                            src_in=g / r + adj_off, src_out=g0 / r + adj_off, speed=1.0 / r))
+            out.append(adj_part(g, g0))
             g = g0
         st = max(g0, g)
         a2 = a + (st - g0)
@@ -80,12 +97,15 @@ def parts_fanedit(segs, ref_path, ref_off, adj_path, adj_off, ratio, adj_dur, la
                         src_in=a2 + ref_off, src_out=a2 + (g1 - st) + ref_off, speed=1.0))
         g = g1
     if adj_dur and adj_dur > g + 0.04:
-        out.append(dict(kind="adj", label=labels[1], path=adj_path, rec_in=g, rec_out=adj_dur,
-                        src_in=g / r + adj_off, src_out=adj_dur / r + adj_off, speed=1.0 / r))
+        out.append(adj_part(g, adj_dur))
     for n, p in enumerate(out, 1):
         p["n"] = n
-    audio = dict(kind="adj", label=labels[1], path=adj_path, rec_in=0.0, rec_out=max(adj_dur or 0.0, g),
-                 src_in=adj_off, src_out=max(adj_dur or 0.0, g) / r + adj_off, speed=1.0 / r)
+    end = max(adj_dur or 0.0, g)
+    if adj_audio:
+        audio = dict(kind="adj", label=labels[1], path=adj_audio, rec_in=0.0, rec_out=end, src_in=0.0, src_out=end,
+                     speed=1.0)
+    else:
+        audio = adj_part(0.0, end)
     return out, audio
 
 
@@ -208,8 +228,13 @@ def export_clips(parts, folder, mode, tracks, progress=None, cancel=None):
         # +genpts: XviD/AVI liefert Pakete ohne Zeitstempel
         inp = ["-fflags", "+genpts", "-ss", f"{max(0.0, p['src_in']):.3f}", "-t", f"{dur_src:.3f}",
                "-i", p["path"]]
+        amap = f"0:a:{ai}?"
+        rec_d = p["rec_out"] - p["rec_in"]
+        if p.get("apath"):          # Ton aus der entzerrten Spur (schwankendes Tempo): läuft im Takt der neuen Spur
+            inp += ["-ss", f"{max(0.0, p['a_in']):.4f}", "-t", f"{rec_d:.4f}", "-i", p["apath"]]
+            amap = "1:a:0"
         if mode == "fast":
-            cmd += inp + ["-map", "0:V:0?", "-map", f"0:a:{ai}?", "-c", "copy"]
+            cmd += inp + ["-map", "0:V:0?", "-map", amap, "-c", "copy"]
             if p["kind"] == "sil":
                 cmd += ["-an"]
         else:
@@ -217,10 +242,11 @@ def export_clips(parts, folder, mode, tracks, progress=None, cancel=None):
             vf, af = [], []
             if abs(sp - 1) > 1e-6:                   # an das Tempo der Referenz angleichen
                 vf.append(f"setpts=PTS/{sp:.9f}")
-                af.append(f"atempo={sp:.9f}")
+                if not p.get("apath"):
+                    af.append(f"atempo={sp:.9f}")
             if p["kind"] == "sil":
                 af.append("volume=0")
-            cmd += inp + ["-map", "0:V:0?", "-map", f"0:a:{ai}?", "-c:v", "libx264", "-crf", "16", "-preset", "medium",
+            cmd += inp + ["-map", "0:V:0?", "-map", amap, "-c:v", "libx264", "-crf", "16", "-preset", "medium",
                     "-pix_fmt", "yuv420p", "-c:a", "flac"]
             if vf:
                 cmd += ["-vf", ",".join(vf)]

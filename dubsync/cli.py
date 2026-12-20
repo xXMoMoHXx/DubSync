@@ -43,6 +43,7 @@ def main(argv=None):
     ap.add_argument("--adj-subs-track", type=int, default=None)
     ap.add_argument("--teile", choices=["none", "list", "exact", "fast"], default="none",
                     help="Teile/Schnittlisten ausgeben (list = EDL+OTIO, exact/fast = dazu Einzeldateien)")
+    ap.add_argument("--max", action="store_true", help="Maximale Genauigkeit (sehr langsam)")
     ap.add_argument("--no-upmix", action="store_true", help="Stereo-Stellen nicht auf 5.1/7.1 verteilen")
     ap.add_argument("--fanedit", action="store_true", help="Fanedit-Schnittliste (Schnittfolge der anzupassenden Fassung)")
     ap.add_argument("--auch-tonspur", action="store_true", help="MKV und zusätzlich die Tonspur als Datei")
@@ -55,7 +56,7 @@ def main(argv=None):
               video_match=not a.no_video, video_hw=not a.no_video_hw, tv_recording=not a.not_tv,
               sensitivity="tolerant" if a.tolerant else "normal",
               extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()),
-              parts_mode=a.teile, upmix=not a.no_upmix, fanedit=a.fanedit, audio_copy=a.auch_tonspur)
+              parts_mode=a.teile, upmix=not a.no_upmix, max_precision=a.max, fanedit=a.fanedit, audio_copy=a.auch_tonspur)
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
     if a.subs_auto:

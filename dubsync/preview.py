@@ -29,7 +29,7 @@ def _wav_header(n):
 
 class Preview:
     def __init__(self, job, ea, da, res, tmpdir):
-        from .pipeline import en_pre, de_pre
+        from .pipeline import en_pre, de_input
         self.dir = os.path.join(tmpdir, "vorschau")
         os.makedirs(self.dir, exist_ok=True)
         self.E_dur, self.G_dur = res["E_dur"], res["G_dur"]
@@ -40,7 +40,8 @@ class Preview:
         self.p_demap = os.path.join(self.dir, "demap.wav")
         self.cmds = {
             "ref": ff.decode_cmd(job.en_path, ea["rel"], SR, layout="stereo", pre_filters=en_pre(job)),
-            "de": ff.decode_cmd(job.de_path, da["rel"], SR, layout="stereo", pre_filters=de_pre(job, res["ratio"], da)),
+            "de": (lambda src: ff.decode_cmd(src[0], src[1], SR, layout="stereo", pre_filters=src[2]))(
+                de_input(job, res, da)),
         }
         self.prog = {"ref": 0.0, "de": 0.0}
         self.pyr = {}          # Spitzenwerte je 10 ms (für schnelle Wellenformen)

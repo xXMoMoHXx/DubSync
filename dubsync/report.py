@@ -2,6 +2,8 @@
 import html
 import os
 
+import numpy as np
+
 from .ff import fmt_time
 from .version import VERSION
 
@@ -134,9 +136,53 @@ def write(path, d):
     else:
         fc_html = "<p>Nicht durchgeführt.</p>"
     un = res.get("unused_de") or []
-    rr = float(res["ratio"])
-    un_html = ("<p>" + ", ".join(f"{fmt_time(a / rr)}–{fmt_time(b / rr)}" for a, b in un) + "</p>") if un else \
-        "<p>Keine (alle längeren Teile wurden verwendet).</p>"
+    from .warp import de_raw, MODE_NAMES
+    un_html = ("<p>" + ", ".join(f"{fmt_time(de_raw(res, a))}–{fmt_time(de_raw(res, b))}" for a, b in un) + "</p>") \
+        if un else "<p>Keine (alle längeren Teile wurden verwendet).</p>"
+    # Tempo-Kurve und Genauigkeit (schwankendes Tempo / maximale Genauigkeit)
+    tp = res.get("tempo") or {}
+    tempo_html = ""
+    if tp.get("kind") == "variable":
+        st = tp.get("stats") or {}
+        conf = res.get("tempo_conf") or []
+        tot = sum(b - a for a, b, _ in conf) or 1.0
+        share = {lv: sum(b - a for a, b, l in conf if l == lv) / tot * 100 for lv in (2, 1, 0)}
+        curve = res.get("tempo_curve") or []
+        rows_t = ""
+        if curve:
+            for i in np.linspace(0, len(curve) - 1, min(len(curve), 24)).astype(int):
+                t, k = curve[i]
+                rows_t += f"<tr><td>{fmt_time(t)}</td><td>{k:.4f}</td><td>{25 * k:.2f}</td></tr>"
+        tempo_html = (
+            "<h2>Tempo der angepassten Fassung</h2>"
+            f"<p>Das Tempo schwankt (Faktor {tp.get('kmin', 1):.3f} bis {tp.get('kmax', 1):.3f}, Faktor 1 = gleich "
+            f"schnell wie die Referenz) und wurde abschnittsweise ausgeglichen: "
+            f"{html.escape(' / '.join(MODE_NAMES.get(m, m) for m in tp.get('modes', [])))}"
+            f"{'' if tp.get('pitch_measured') else ' (Tonhöhe nicht eindeutig messbar – nach Einstellung)'}.</p>"
+            + (f"<p>Nachgemessen an {st.get('n', 0)} Stellen: Abweichung im Median {st.get('med', 0):.2f} ms, "
+               f"95 % unter {st.get('p95', 0):.2f} ms. Davon direkt gemessen: {share[2]:.0f} % der Zeit, nur "
+               f"verfolgt (Merkmale/Bild): {share[1]:.0f} %, überbrückt (keine gemeinsamen Geräusche): "
+               f"{share[0]:.0f} %.</p>" if st else "")
+            + (f"<table><tr><th>Zeit (Referenz)</th><th>Tempo-Faktor</th><th>entspricht fps (bei 25 fps)</th></tr>"
+               f"{rows_t}</table>" if rows_t else ""))
+    elif tp.get("kind") == "constant":
+        tempo_html = (f"<h2>Tempo der angepassten Fassung</h2><p>Ungewöhnliches, gleichbleibendes Tempo frei "
+                      f"gemessen: Faktor {tp.get('factor', 1):.5f} – {html.escape(MODE_NAMES.get(tp.get('pitch'), ''))}"
+                      f".</p>")
+    pr = res.get("precision")
+    prec_html = ""
+    if pr:
+        worst = ", ".join(f"{fmt_time(t)} ({m:.2f} ms)" for m, t in (pr.get("worst") or [])[:8])
+        fixed = f" {pr['fixed']} Stück(e) nachgebessert." if pr.get("fixed") else ""
+        if pr.get("n"):
+            body = (f"<p>Jedes Stück der angepassten Spur wurde jede Sekunde gegen die Referenz nachgemessen: "
+                    f"{pr['n']} Messstellen, Abweichung im Median {pr.get('med', 0):.2f} ms, 95 % unter "
+                    f"{pr.get('p95', 0):.2f} ms, größte {pr.get('max', 0):.2f} ms. Messbar an "
+                    f"{pr.get('share', 0) * 100:.0f} % der Zeit (sonst keine gemeinsamen Geräusche/Musik).{fixed}"
+                    f"</p><p>Größte Abweichungen: {worst or '–'}</p>")
+        else:
+            body = "<p>Keine messbaren Stellen (kaum gemeinsame Geräusche/Musik).</p>"
+        prec_html = "<h2>Genauigkeit (maximale Genauigkeit)</h2>" + body
     doc = f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 <title>DubSync {VERSION} – Bericht – {html.escape(os.path.basename(d['out']))}</title>
 <style>
@@ -153,7 +199,7 @@ dt{{font-weight:bold}} audio{{height:28px;width:260px}}
 <dt>Referenz ({d['rn']})</dt><dd>{html.escape(job['en_path'])}<br>{html.escape(d['ea'])}</dd>
 <dt>Angepasst ({d['an']})</dt><dd>{html.escape(job['de_path'])}<br>{html.escape(d['da'])}</dd>
 <dt>Zielformat</dt><dd>{html.escape(d['fmt'])}, {d['layout']}, {SR} Hz{', ' + d['bitrate'] if d['bitrate'] else ''}</dd>
-<dt>Länge</dt><dd>{d['rn']} {fmt_time(res['E_dur'])} · {d['an']} {fmt_time(res['G_dur'] / float(res['ratio']))}
+<dt>Länge</dt><dd>{d['rn']} {fmt_time(res['E_dur'])} · {d['an']} {fmt_time(de_raw(res, res['G_dur']))}
  · neue Spur {fmt_time(d['n_out'] / SR)}</dd>
 <dt>Tempo-Korrektur</dt><dd>{html.escape(res['tempo_name'])} (Faktor {float(res['ratio']):.6f})</dd>
 <dt>Eingefügt ({d['rn']})</dt><dd>{len(ins)} Stück, zusammen {sum((s['n1'] - s['n0']) for s in ins) / SR:.1f} s</dd>
@@ -166,6 +212,8 @@ dt{{font-weight:bold}} audio{{height:28px;width:260px}}
 {ck_html}
 <h2>Kontrolle der fertigen Datei</h2>
 {fc_html}
+{tempo_html}
+{prec_html}
 <h2>{err_head}</h2>
 <p>{err_expl}</p>
 {err_html}

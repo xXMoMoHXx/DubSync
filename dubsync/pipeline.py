@@ -12,6 +12,8 @@ from fractions import Fraction
 import numpy as np
 
 from . import analysis as A
+from . import tempocurve as TC
+from . import warp as WP
 from . import ff, output as O, report, speech as SP, translate as TR, video as VID, checks as CK
 from . import filecheck as FC
 from . import learn as LR
@@ -46,6 +48,7 @@ class Job:
     parts_mode: str = "none"      # Teile ausgeben: none | list (EDL+OTIO) | exact | fast (dazu Einzeldateien)
     fanedit: bool = False        # zusätzlich Schnittliste in der Schnittfolge der anzupassenden Fassung
     upmix: bool = False          # Stereo-Stellen der Referenz auf 5.1/7.1 verteilen
+    max_precision: bool = False  # Maximale Genauigkeit: dichter messen, mehrere Verfahren, nachmessen (langsam)
     video_path: str = ""         # "" = englische Quelle
     keep_orig: bool = True
     default_audio: int = 0       # 0 = neue Spur, n = n-te Original-Tonspur
@@ -120,8 +123,18 @@ def en_out(job, ea, C):
 
 
 def de_pre(job, r, da):
-    return ([TS_FIX] if getattr(job, "_de_ts", False) else []) + A.tempo_filters(r, da["sample_rate"],
-                                                                                   job.keep_pitch)
+    kp = getattr(job, "_keep_pitch", None)          # gemessen (freies Tempo) – sonst Einstellung
+    return ([TS_FIX] if getattr(job, "_de_ts", False) else []) + A.tempo_filters(
+        r, da["sample_rate"], job.keep_pitch if kp is None else kp)
+
+
+def de_input(job, res, dx):
+    """(Datei, Spur, Filter) zum Lesen einer Spur der anzupassenden Datei – bei schwankendem Tempo die
+    entzerrte Fassung aus dem Zwischenordner."""
+    wf = getattr(job, "_warp_files", {}) or {}
+    if res.get("warp") is not None and dx["rel"] in wf:
+        return wf[dx["rel"]], 0, []
+    return job.de_path, dx["rel"], de_pre(job, res["ratio"], dx)
 
 
 def same_lang(job):
@@ -167,9 +180,12 @@ STEP_NAMES = {
     "mux": "MKV erstellen",
     "parts": "Teile und Schnittlisten ausgeben",
     "review": "Kontrolle vor dem Schreiben",
+    "tempo": "Tempo-Schwankungen prüfen",
+    "warp": "Tempo-Schwankung ausgleichen",
+    "prec": "Jedes Stück nachmessen (maximale Genauigkeit)",
 }
 STEP_WEIGHTS = {"check": 6, "verify": 6, "vid": 14, "review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
-                "build": 38, "mux": 5, "parts": 4}
+                "build": 38, "mux": 5, "parts": 4, "tempo": 6, "warp": 12, "prec": 3}
 
 
 class Tracker:
@@ -186,8 +202,9 @@ class Tracker:
         self.last = 0.0
 
     def begin(self, key, detail=""):
-        if key not in self.keys:
-            self.keys.append(key)
+        if key not in self.keys:       # unterwegs dazugekommener Schritt: hinter den aktuellen einreihen
+            pos = self.keys.index(self.key) + 1 if self.key in self.keys else len(self.keys)
+            self.keys.insert(pos, key)
             self.total_w += STEP_WEIGHTS[key]
         now = time.time()
         if self.key:
@@ -242,24 +259,32 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
     E_dur = len(xe) / A.AN_SR
     envE = _envelope(xe)
     FE = A.features(xe)
-    del xe
+    mx = bool(getattr(job, "max_precision", False))
+    # Ton im Speicher behalten, wenn er für die Tempo-Kurve oder das Nachmessen gebraucht wird
+    keep_x = (job.tempo_auto and forced_ratio is None) or mx
+    if not keep_x:
+        del xe
+        xe = None
     FE16 = FE.astype(np.float16)
     CE, FEf = A.coarse_feat(FE), A.fine_feat(FE)
     del FE
 
     feats = {}
 
+    def feats_of(xg):
+        feats["envG"] = _envelope(xg)
+        FG = A.features(xg)
+        feats["FG16"] = FG.astype(np.float16)
+        return A.coarse_feat(FG), A.fine_feat(FG), len(xg) / A.AN_SR
+
     def load_de(r, P2):
         flt = de_pre(job, r, da)
         xg = ff.read_all_mono(job.de_path, da["rel"], A.AN_SR, pre_filters=flt,
                               expected_dur=(da["duration"] or ea["duration"]) * float(r), progress=P2,
                               copy_to=os.path.join(tmp, "ton_anzupassen.mka") if tmp else None)
-        G_dur = len(xg) / A.AN_SR
-        feats["envG"] = _envelope(xg)
-        FG = A.features(xg)
-        del xg
-        feats["FG16"] = FG.astype(np.float16)
-        return A.coarse_feat(FG), A.fine_feat(FG), G_dur
+        out = feats_of(xg)
+        feats["xg"] = xg if keep_x else None
+        return out
 
     r = Fraction(forced_ratio) if forced_ratio else Fraction(1)
     tname = "manuell verfeinert" if forced_ratio else "keine"
@@ -268,7 +293,8 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
     maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
     if forced_ratio is None and job.tempo_auto:
         T.update(0.5, "Tempo (PAL) wird geprüft")
-        r, tname = A.detect_tempo(CE, CG, maxshift, log, hint=getattr(job, "_fps_hint", None))
+        r, tname = A.detect_tempo(CE, CG, maxshift, log, hint=getattr(job, "_fps_hint", None),
+                                  n_pos=120 if mx else 40)
         if r != 1:
             CG, FGf, G_dur = load_de(r, T.part(0.55, 1, "Spur wird mit Tempokorrektur neu gelesen"))
             maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
@@ -287,7 +313,8 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
                         pr[i] = x
                         Pv(min(pr))
                     try:
-                        got[i] = VID.fingerprints(path, info, pg, job.video_hw)
+                        got[i] = VID.fingerprints(path, info, pg, job.video_hw,
+                                                  fps=VID.native_fps(info) if mx else None)
                     except BaseException as e_:
                         got[i] = e_
                 ths = [threading.Thread(target=rd, args=(0, job._vref_path, job._vref_info), daemon=True),
@@ -303,9 +330,9 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
                 job._vfp = (fpE, fpG)
             fpE, fpG = job._vfp
 
-            def build_video(r_):
+            def build_video(r_, tmap_=None):
                 vE_ = VID.VideoTrack(fpE, job._ea_off, 1)
-                vG_ = VID.VideoTrack(fpG, job._da_off, r_)
+                vG_ = VID.VideoTrack(fpG, job._da_off, r_, tmap_)
                 CEu_ = np.vstack([CE, A.norm_rows(vE_.coarse(CE.shape[1], A.FPS, A.FRAME_T0))])
                 CGu_ = np.vstack([CG, A.norm_rows(vG_.coarse(CG.shape[1], A.FPS, A.FRAME_T0))])
                 return vE_, vG_, CEu_, CGu_
@@ -340,7 +367,99 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
             vE = vG = None
             CEu, CGu = CE, CG
             chunks = A.coarse_offsets(CE, CG, maxshift, T.part(0.5, 0.75), job.allow_reorder)
-    if job.tempo_auto:
+    # --- Schwankendes oder ungewöhnliches Tempo (Kabel-/VHS-Aufnahmen) -------------------------------
+    warp, tc_info, tc_extra = None, None, {}
+    if forced_ratio is None and job.tempo_auto and xe is not None and feats.get("xg") is not None:
+        good0 = sum(1 for c in chunks if c[1] is not None and c[2] >= A.THR)
+        valid0 = sum(1 for c in chunks if c[1] is not None or c[2] > 0) or 1
+        force = bool(getattr(job, "_force_tempo", False))
+        want, why = TC.gate(chunks, good0 / valid0, mx, force)
+        if want:
+            T.begin("tempo", "Tempo-Verlauf wird verfolgt")
+            ff.dbg(f"[Tempo] Prüfung auf schwankendes Tempo ({why})")
+            pts = TC.track(CEu, CGu, maxshift, mx, progress=T.part(0, 0.45, "Tempo-Verlauf wird verfolgt"))
+            chs = TC.chains(pts, mx)
+            P_ = TC.PARAMS[mx]
+            pairs = [TC.smooth_chain(c, P_["sigma"], 0.0, E_dur) for c in chs]
+            kind, b, worst = TC.classify(pairs, E_dur, 0.004 if force else 0.012 if mx else 0.04)
+            ff.dbg(f"[Tempo] {len(pts)} Treffer, {len(chs)} Kette(n), Art „{kind}“, Verhältnis {b:.5f}, "
+                   f"größte Abweichung von festem Tempo {worst * 1000:.0f} ms")
+            if kind != "none":
+                T.update(0.48, "Tonhöhe wird geprüft")
+                modes, glob, ptxt = TC.detect_pitch(xe, feats["xg"], A.AN_SR, pairs, mx)
+                default = "stretch" if job.keep_pitch else "resample"
+                ff.dbg(f"[Tempo] Tonhöhe: {ptxt}; je Abschnitt {modes}, gesamt {glob}")
+                md0 = {ci: (modes.get(ci) or glob or default) for ci in range(len(pairs))}
+            if kind == "constant":
+                ok_c, vtxt = TC.verify_constant(xe, feats["xg"], A.AN_SR, pairs, md0)
+                ff.dbg(f"[Tempo] Gegenprobe festes Tempo: {vtxt} → {'bestätigt' if ok_c else 'verworfen'}")
+                if not ok_c:
+                    kind = "none"
+            if kind == "none":
+                log("Tempo geprüft: gleichmäßig – keine Schwankung." if mx else
+                    "Tempo geprüft: keine Schwankung gefunden.")
+            if kind == "constant":
+                pm = glob or default
+                job._keep_pitch = pm == "stretch"
+                r = Fraction(float(r) / b).limit_denominator(100000)
+                tname = f"frei gemessen ({float(r):.5f})"
+                log(f"Ungewöhnliches, gleichbleibendes Tempo erkannt: Faktor {float(r):.5f} – {WP.MODE_NAMES[pm]}"
+                    + ("" if glob else " (Tonhöhe nicht eindeutig messbar – nach Einstellung)") + ".")
+                CG, FGf, G_dur = load_de(r, T.part(0.5, 0.95, "Spur wird mit dem gemessenen Tempo neu gelesen"))
+                maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
+                CEu, CGu = CE, CG
+                if vE is not None:
+                    vE, vG, CEu, CGu = build_video(r)
+                tc_info = dict(kind="constant", factor=float(r), pitch=pm, pitch_measured=bool(glob))
+                T.begin("offs", "Versatzkurve wird neu berechnet")
+                chunks = A.coarse_offsets(CEu, CGu, maxshift, T.part(0.0, 0.97), job.allow_reorder)
+            elif kind == "variable":
+                md = md0
+                # erst grob nachmessen und gegenprüfen (schnell), dann – nur wenn bestätigt – ganz genau
+                pairs, tmap, offs, rres, st, hist = TC.refine(
+                    xe, feats["xg"], A.AN_SR, pairs, md, mx, log, iters=1,
+                    progress=T.part(0.5, 0.6, "Tempo-Kurve wird nachgemessen"))
+                T.update(0.6, "Gegenprobe: Tempo-Kurve gegen festes Tempo")
+                ok_v, vtxt, _sh = TC.verify_variable(xe, feats["xg"], A.AN_SR, pairs, md)
+                ff.dbg(f"[Tempo] Gegenprobe: {vtxt} → {'bestätigt' if ok_v else 'verworfen'}")
+                if not ok_v:
+                    kind = "none"
+                    log("Tempo geprüft: keine echte Schwankung (Gegenprobe) – festes Tempo wird beibehalten.")
+                else:
+                    pairs, tmap, offs, rres, st, hist = TC.refine(
+                        xe, feats["xg"], A.AN_SR, pairs, md, mx, log,
+                        progress=T.part(0.7, 0.9, "Tempo-Kurve wird genau nachgemessen"))
+            if kind == "variable":
+                T.update(0.92, "Spur wird entzerrt")
+                warp = tmap
+                G0_dur = len(feats["xg"]) / A.AN_SR
+                xgw = WP.warp_array(feats["xg"], A.AN_SR, tmap)
+                CG, FGf, G_dur = feats_of(xgw)
+                feats["xg"] = xgw if mx else None
+                kk = TC.curve(pairs, r)
+                ks = [k for _, k in kk] or [1.0]
+                used = sorted(set(md.values()))
+                kmin, kmax = float(np.percentile(ks, 2)), float(np.percentile(ks, 98))
+                log(f"Tempo der anzupassenden Fassung schwankt (Faktor {kmin:.3f} bis {kmax:.3f}) – wird abschnittsweise "
+                    f"ausgeglichen: " + " / ".join(WP.MODE_NAMES[m] for m in used)
+                    + ("" if (glob or any(modes.values())) else " (Tonhöhe nicht eindeutig messbar – nach Einstellung)")
+                    + ".")
+                if st:
+                    log(f"Tempo-Kurve nachgemessen: Abweichung im Median {st['med']:.2f} ms, 95 % unter "
+                        f"{st['p95']:.2f} ms ({st['n']} Messstellen).")
+                tc_info = dict(kind="variable", kmin=kmin, kmax=kmax, modes=used, stats=st,
+                               pitch_measured=bool(glob or any(modes.values())), chains=len(pairs),
+                               rounds=[h for h in hist if h])
+                tc_extra = dict(tempo_curve=kk, tempo_conf=TC.confidence(pairs, offs, rres, pts, E_dur),
+                                G0_dur=G0_dur)
+                maxshift = int(max(job.maxshift_min * 60, abs(E_dur - G_dur) + 120) * A.FPS)
+                CEu, CGu = CE, CG
+                if vE is not None:
+                    vE, vG, CEu, CGu = build_video(r, tmap)
+                tname = "schwankend (Tempo-Kurve)"
+                T.begin("offs", "Versatzkurve wird neu berechnet")
+                chunks = A.coarse_offsets(CEu, CGu, maxshift, T.part(0.0, 0.97), job.allow_reorder)
+    if job.tempo_auto and warp is None:
         drift, npairs = A.estimate_drift(chunks)
         ff.dbg(f"[Tempo] Drift aus Versatzkurve: {drift * 1e6:+.1f} ppm ({npairs} Paare)")
         if abs(drift) > 5e-5:
@@ -413,13 +532,23 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
         p["end"] = min(p["end"], G_dur - p["d"], E_dur)
         p["ncc"] = float(np.mean([c[2] for c in p["chunks"]]))
     plan = [p for p in plan if p["end"] - p["start"] > 0.05]
+    st_thr = None
+    if warp is not None:        # Restunsicherheit der Tempo-Kurve ist kein Empfangsfehler
+        p95 = ((tc_info or {}).get("stats") or {}).get("p95") or 1.0
+        st_thr = float(min(4e-3, max(1.5e-3, 3.0 * p95 / 1000)))
+        ff.dbg(f"[Tempo] Versatzsprünge erst ab {st_thr * 1000:.1f} ms (Restunsicherheit der Tempo-Kurve)")
     for i, p in enumerate(plan):
         p["pid"] = i            # feste Kennung (bleibt beim Aufteilen erhalten)
         p["bid_out"] = i        # Kennung der Grenze nach diesem Bereich
+        if st_thr:
+            p["step_thr"] = st_thr
     valid = sum(1 for c in chunks if c[1] is not None or c[2] > 0) or 1
-    return dict(plan=plan, ratio=r, tempo_name=tname, E_dur=E_dur, G_dur=G_dur, chunks=chunks,
-                match_frac=good / valid, vE=vE, vG=vG, envE=envE, envG=feats.get("envG"), edge=edge,
-                FE16=FE16, FG16=feats.get("FG16"))
+    out = dict(plan=plan, ratio=r, tempo_name=tname, E_dur=E_dur, G_dur=G_dur, chunks=chunks,
+               match_frac=good / valid, vE=vE, vG=vG, envE=envE, envG=feats.get("envG"), edge=edge,
+               FE16=FE16, FG16=feats.get("FG16"), warp=warp, tempo=tc_info, **tc_extra)
+    if mx and xe is not None and feats.get("xg") is not None:
+        out["x8e"], out["x8g"] = xe, feats["xg"]          # für das Nachmessen (maximale Genauigkeit)
+    return out
 
 
 UNIFY_MAX = 0.6     # s: nur so kleine Versatzunterschiede zwischen Nachbarbereichen werden geprüft
@@ -595,8 +724,7 @@ def _speech_windows(plan, E_dur, ext):
 def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=False):
     T.begin("fine", "Messpunkte werden gelesen")
     plan = res["plan"]
-    r = res["ratio"]
-    de_flt = de_pre(job, r, da)
+    de_src, de_rel, de_flt = de_input(job, res, da)
     en_req, de_req = [], []
     for k, p in enumerate(plan):
         p["anchors"] = []
@@ -607,7 +735,7 @@ def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=
         cands = [x for x in cands if lo <= x[0] <= hi]
         if not cands:
             cands = [((lo + hi) / 2, 0.0)]
-        nb = max(8, int((hi - lo) / ANCHOR_EVERY))
+        nb = max(8, int((hi - lo) / (5.0 if job.max_precision else ANCHOR_EVERY)))
         edges = np.linspace(lo, hi + 1e-6, nb + 1)
         chosen = []
         for i in range(nb):
@@ -681,7 +809,7 @@ def _fine(job, ea, da, res, SR, layout, C, log, T, want_speech=False, want_subs=
 
     _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req, handler_for("en"),
                   T.part(0, 0.5, f"Referenz ({RN(job)}): Messpunkte"))
-    _snippet_pass(job.de_path, da["rel"], de_flt, SR, layout, C, de_req, handler_for("de"),
+    _snippet_pass(de_src, de_rel, de_flt, SR, layout, C, de_req, handler_for("de"),
                   T.part(0.5, 1, f"Anzupassende Spur ({AN(job)}): Messpunkte"))
     for wid, w in res["speech_win"].items():  # Teilstücke zusammensetzen
         w["audio"] = np.concatenate([w["parts"][k] for k in sorted(w["parts"])]) if w["parts"] \
@@ -846,10 +974,11 @@ def _find_steps(p):
     steps = []
     if len(good) < 2:
         return steps
+    thr = p.get("step_thr", STEP_THR)     # bei entzerrtem Tempo: über der Restunsicherheit der Tempo-Kurve
     level = good[0][1]
     for i in range(1, len(good)):
         t, df = good[i]
-        if abs(df - level) > STEP_THR:
+        if abs(df - level) > thr:
             # Bestätigung durch den nächsten Messpunkt; kleine Restdrift (bis 60 ppm) zwischen den Punkten zulassen
             nxt_ok = i + 1 == len(good) or abs(good[i + 1][1] - df) < min(
                 3e-3, 0.15e-3 + 60e-6 * (good[i + 1][0] - t))
@@ -857,7 +986,7 @@ def _find_steps(p):
             # kurz hintereinander, dazwischen kaum Messpunkte) – dann ist auch dieser Sprung echt
             if not nxt_ok and i + 1 < len(good):
                 nx = good[i + 1][1]
-                nxt_ok = abs(nx - level) > STEP_THR and (nx - level) * (df - level) > 0
+                nxt_ok = abs(nx - level) > thr and (nx - level) * (df - level) > 0
             if nxt_ok:
                 steps.append(dict(t1=good[i - 1][0], t2=t, dA=level, dB=df))
                 level = df
@@ -920,9 +1049,12 @@ def _feature_glitches(FE, FG, t0, t1, d):
     drop = (tG < fG - 1.5) & (tE > fE - 0.3)
     rG = G - A._movavg(G.T, 21).T
     rE = E - A._movavg(E.T, 21).T
+    # Referenz auch im Nachbar-Frame ansehen: der Versatz liegt meist zwischen zwei 10-ms-Rastern, ein kurzes
+    # Geräusch fällt dann in der einen Spur ein Raster früher als in der anderen
+    rEn = np.maximum(rE, np.maximum(np.roll(rE, 1, 0), np.roll(rE, -1, 0)))
     # Knackser: sehr kurzer, breitbandiger Sprung (v. a. in den Höhen), den die Referenz nicht hat
     click = ((rG[:, -8:] > 1.5).mean(1) >= 0.75) & ((rG > 0.8).mean(1) >= 0.5) & \
-        ((rE[:, -8:] > 0.5).mean(1) < 0.25) & active
+        ((rEn[:, -8:] > 0.5).mean(1) < 0.25) & active
     out = []
     for kind, mask, maxlen in (("dropout", drop, 300), ("click", click, 3)):
         idx = np.flatnonzero(mask)
@@ -995,7 +1127,7 @@ def _detect_errors(job, ea, da, res, SR, layout, C, log, T, warns):
         store = {"en": {}, "de": {}}
         _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req,
                       lambda key, d_: store["en"].__setitem__(key, d_), T.part(0.1, 0.4, "Referenz lesen"))
-        _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req,
+        _snippet_pass(*de_input(job, res, da), SR, layout, C, de_req,
                       lambda key, d_: store["de"].__setitem__(key, d_), T.part(0.4, 0.7, "Anzupassende Spur lesen"))
         def locate(kn):        # Sprung genau verorten (läuft parallel auf allen Kernen)
             k, n, x = kn
@@ -1749,10 +1881,10 @@ class _Sink:
 
 def _assemble(job, ea, da, res, segs, SR, layout, C, wcmd, prev_dir, P, delay=0):
     hs = [0] + [int(s.get("xf", job.xfade_ms / 1000) * SR / 2) for s in segs[1:]]
-    de_flt = de_pre(job, res["ratio"], da)
+    de_src, de_rel, de_flt = de_input(job, res, da)
     BLK = SR * 5
     en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_out(job, ea, C)), C, BLK + SR * 2, "Referenz")
-    de = ff.SeekStream(ff.decode_cmd(job.de_path, da["rel"], SR, layout=layout, pre_filters=de_flt),
+    de = ff.SeekStream(ff.decode_cmd(de_src, de_rel, SR, layout=layout, pre_filters=de_flt),
                        C, BLK + SR * 2, "Anzupassen")
     w = subprocess.Popen(wcmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)
     werr = []
@@ -1848,6 +1980,162 @@ def _assemble(job, ea, da, res, segs, SR, layout, C, wcmd, prev_dir, P, delay=0)
 # ---------------------------------------------------------------------------
 # Hauptfunktion
 # ---------------------------------------------------------------------------
+def _wobbles(plan):
+    """Schwankt der fein gemessene Versatz innerhalb der Bereiche hin und her (Gleichlauf-Schwankung, z. B.
+    VHS)? Empfangsfehler sind dagegen einzelne Sprünge, nach denen der Versatz gleich bleibt."""
+    n_pairs = n_big = flips = 0
+    for p in plan:
+        good = sorted((an[0], an[1]) for an in p.get("anchors", []) if an[1] is not None and an[2] and an[2] > 7)
+        last = 0
+        for (t1, d1), (t2, d2) in zip(good, good[1:]):
+            n_pairs += 1
+            dd = d2 - d1
+            if abs(dd) > 1e-3:
+                n_big += 1
+                sg = 1 if dd > 0 else -1
+                if last and sg != last:
+                    flips += 1
+                last = sg
+    ff.dbg(f"[Tempo] Messpunkt-Versatz: {n_big} von {n_pairs} Schritten über 1 ms, {flips} Richtungswechsel")
+    return n_big >= 6 and n_big >= 0.5 * max(1, n_pairs) and flips >= 3
+
+
+def _warp_audio(job, res, tracks, SR, T, log):
+    """Schwankendes Tempo: jede verwendete Spur der anzupassenden Datei einmal in voller Qualität entzerren
+    (verlustfrei, 32-bit Fließkomma, Zwischenordner). Danach lesen alle Schritte diese Fassung."""
+    tm = res["warp"]
+    T.begin("warp", "Spur wird entzerrt")
+    job._warp_files = {}
+    G0 = res.get("G0_dur") or float(tm.w2x(res["G_dur"]))
+    n_total = int(np.ceil(float(tm.x2w(G0)) * SR))
+    for i, dx in enumerate(tracks):
+        C = int(dx["channels"])
+        lay = dx.get("channel_layout") or None
+        need = n_total * C * 4 * 0.8
+        free = shutil.disk_usage(job._tmp).free
+        if free < need + 300e6:
+            raise RuntimeError(f"Zu wenig freier Speicher im Zielordner: Für das Ausgleichen des schwankenden Tempos "
+                               f"werden etwa {need / 1e9:.1f} GB Zwischenspeicher gebraucht, frei sind "
+                               f"{free / 1e9:.1f} GB.")
+        out = os.path.join(job._tmp, f"ton_anzupassen_entzerrt_{dx['rel']}.wv")
+        cmd = ff.decode_cmd(job.de_path, dx["rel"], SR, layout=lay, pre_filters=de_pre(job, res["ratio"], dx))
+        t0 = time.time()
+        WP.render_file(cmd, C, SR, lay, tm, n_total, out,
+                       progress=T.part(i / len(tracks), (i + 1) / len(tracks),
+                                       f"Spur {i + 1}/{len(tracks)} wird entzerrt" if len(tracks) > 1 else
+                                       "Spur wird entzerrt"))
+        job._warp_files[dx["rel"]] = out
+        ff.dbg(f"[Tempo] Spur a:{dx['rel']} entzerrt in {time.time() - t0:.1f} s: {os.path.basename(out)} "
+               f"({os.path.getsize(out) / 1e6:.0f} MB, {n_total / SR:.1f} s)")
+    log("Anzupassende Spur entzerrt" + (f" ({len(tracks)} Spuren)" if len(tracks) > 1 else "") + ".")
+
+
+PREC_THR = 0.25e-3     # ab dieser gleichbleibenden Abweichung wird ein Stück nachgebessert (Maximalmodus)
+
+
+def _measure(xe, xg, t, d, sr, win=2.0, M=0.02):
+    """Abweichung (s) und Güte: Inhalt der Referenz bei t gegen anzupassende Spur bei t + d (8 kHz)."""
+    n = int(win * sr)
+    m = int(M * sr)
+    i0 = int(round((t - win / 2) * sr))
+    j0 = int(round((t - win / 2 + d) * sr)) - m
+    if i0 < 0 or j0 < 0 or i0 + n > len(xe) or j0 + n + 2 * m > len(xg):
+        return None
+    e = xe[i0:i0 + n]
+    if np.abs(e).max() < 1e-4:
+        return None
+    lag, q = A.gcc_lag(e, xg[j0:j0 + n + 2 * m])
+    if lag < 2 or lag > 2 * m - 2:
+        return None
+    return (lag - m) / sr, q
+
+
+def _precision_pass(job, res, segs, SR, log, T):
+    """Maximale Genauigkeit: jedes Stück der anzupassenden Spur jede Sekunde gegen die Referenz nachmessen
+    (GCC-PHAT, Bruchteile einer Millisekunde) und gleichbleibende Abweichungen nachbessern. Danach die
+    Sicherheit je Sekunde festhalten."""
+    xe, xg = res.get("x8e"), res.get("x8g")
+    if xe is None or xg is None:
+        return
+    T.begin("prec", "Jedes Stück wird nachgemessen")
+    sr = A.AN_SR
+    n_fix, fixes = 0, []
+    cand = [s_ for s_ in segs if s_["src"] == "de" and s_["b"] - s_["a"] >= 2.4]
+    for rnd in range(2):
+        changed = False
+        for k, s_ in enumerate(cand):
+            if k % 10 == 0:
+                T.update((rnd + k / max(1, len(cand))) / 2)
+            rows = []
+            for t in np.arange(s_["a"] + 1.1, s_["b"] - 1.1 + 1e-9, 1.0):
+                m_ = _measure(xe, xg, t, s_["d"], sr)
+                if m_ is not None and m_[1] > 7:
+                    rows.append((float(t), m_[0], m_[1]))
+            s_["prec"] = rows
+            if len(rows) >= 4:
+                y = np.array([r_[1] for r_ in rows])
+                med = float(np.median(y))
+                mad = float(np.median(np.abs(y - med)))
+                if abs(med) > PREC_THR and mad < 0.5e-3:
+                    for b_ in res.get("base") or []:      # auch in der Grund-Schnittliste (Kontrollfenster)
+                        if b_["src"] == "de" and abs(b_.get("d", 1e9) - s_["d"]) < 1e-7 and \
+                                b_["a"] < s_["b"] and b_["b"] > s_["a"]:
+                            b_["d"] += med
+                    s_["d"] += med
+                    s_["src0"] = int(round((s_["a"] + s_["d"]) * SR))
+                    fixes.append((s_["a"], med))
+                    n_fix += 1
+                    changed = True
+        if not changed:
+            break
+    # Sicherheit je Sekunde: 2 = gemessen und passt (< 1 ms), 1 = gemessen mit Abweichung, 0 = nicht messbar
+    E = res["E_dur"]
+    lvl = np.full(int(np.ceil(E)), -1, int)
+    dev = np.full(len(lvl), np.nan)
+    for s_ in segs:
+        if s_["src"] != "de":
+            continue
+        i0, i1 = int(s_["a"]), min(len(lvl), int(np.ceil(s_["b"])))
+        lvl[i0:i1] = np.maximum(lvl[i0:i1], 0)
+        for t, r_, q in s_.get("prec", []):
+            i = int(t)
+            if 0 <= i < len(lvl):
+                a_ = abs(r_)
+                dev[i] = a_
+                lvl[max(0, i - 1):i + 2] = np.maximum(lvl[max(0, i - 1):i + 2], 2 if a_ < 1e-3 else 1)
+    tc = res.get("tempo_conf")
+    if tc:      # schwankendes Tempo: überbrückte Stellen der Tempo-Kurve sind höchstens „mittel“
+        for a_, b_, lv in tc:
+            if lv == 0:
+                i0, i1 = int(a_), min(len(lvl), int(np.ceil(b_)))
+                lvl[i0:i1] = np.minimum(lvl[i0:i1], np.where(lvl[i0:i1] >= 0, 1, -1))
+    conf = []
+    for i, v in enumerate(lvl):
+        if conf and conf[-1][2] == v:
+            conf[-1][1] = float(min(E, i + 1))
+        else:
+            conf.append([float(i), float(min(E, i + 1)), int(v)])
+    res["confidence"] = [tuple(c) for c in conf if c[2] >= 0]
+    allv = np.array([abs(r_[1]) for s_ in segs if s_["src"] == "de" for r_ in s_.get("prec", [])]) * 1000
+    worst = sorted(((abs(r_[1]) * 1000, r_[0]) for s_ in segs if s_["src"] == "de" for r_ in s_.get("prec", [])),
+                   reverse=True)[:8]
+    meas = float(np.sum(lvl == 2) + np.sum(lvl == 1))
+    tot_de = float(np.sum(lvl >= 0)) or 1.0
+    st = dict(n=int(len(allv)), fixed=n_fix, fixes=fixes[:20], worst=[(round(m, 3), round(t, 2)) for m, t in worst],
+              share=meas / tot_de)
+    if len(allv):
+        st.update(med=float(np.median(allv)), p95=float(np.percentile(allv, 95)), max=float(allv.max()))
+        log(f"Nachgemessen: {len(allv)} Messstellen, Abweichung im Median {st['med']:.2f} ms, 95 % unter "
+            f"{st['p95']:.2f} ms; messbar an {st['share'] * 100:.0f} % der Zeit"
+            + (f"; {n_fix} Stück(e) nachgebessert." if n_fix else "."))
+    else:
+        log("Nachgemessen: keine messbaren Stellen (kaum gemeinsame Geräusche/Musik).")
+    res["precision"] = st
+    for s_ in segs:
+        s_.pop("prec", None)
+    T.update(1.0)
+
+
 def run_job(job: Job, log, progress, debug=None, ask=None, review=None):
     ff.check_tools()
     t_start = time.time()
@@ -1891,7 +2179,7 @@ def _collect(job, ea, da, res, en_req, de_req, store, SR, layout, C, P_en, P_de)
     def handler(key, data):
         store.setdefault(key[1], {})[key[2]] = SP.resample_to_16k(data.mean(1), SR)
     _snippet_pass(job.en_path, ea["rel"], en_out(job, ea, C), SR, layout, C, en_req, handler, P_en)
-    _snippet_pass(job.de_path, da["rel"], de_pre(job, res["ratio"], da), SR, layout, C, de_req, handler, P_de)
+    _snippet_pass(*de_input(job, res, da), SR, layout, C, de_req, handler, P_de)
 
 
 def _fetch_boundary_audio(job, ea, da, res, segs, SR, layout, C, T):
@@ -2177,6 +2465,45 @@ def _verify_output(job, final, audio_files, video_info, n_subs, res, segs, log, 
             problems.append(f"Stumm oder viel zu leise: {ff.fmt_time(i0 / ENV_HZ)}–{ff.fmt_time(i1 / ENV_HZ)}")
         if not quiet:
             lines.append("Überall Ton, wo Ton sein muss.")
+    # Maximale Genauigkeit: fertige Datei jede Sekunde gegen die Quellen nachmessen
+    x8e, x8g = res.get("x8e"), res.get("x8g")
+    if job.max_precision and x8e is not None and x8g is not None:
+        P(0.82, "Fertige Datei wird nachgemessen")
+        sr8 = A.AN_SR
+        vals = []
+        for sg in segs:
+            if sg["src"] not in ("de", "en") or sg["b"] - sg["a"] < 2.4:
+                continue
+            src = x8g if sg["src"] == "de" else x8e
+            d_ = sg["d"] if sg["src"] == "de" else 0.0
+            for t in np.arange(sg["a"] + 1.1, sg["b"] - 1.1 + 1e-9, 1.0):
+                n = int(2 * sr8)
+                i0 = int(round((t - 1) * sr8))
+                m = int(0.02 * sr8)
+                j0 = int(round((t - 1 + d_) * sr8)) - m
+                if i0 < 0 or j0 < 0 or i0 + n > len(xo) or j0 + n + 2 * m > len(src):
+                    continue
+                e_ = xo[i0:i0 + n]
+                if np.abs(e_).max() < 1e-4:
+                    continue
+                got = TC.measure(e_, src[j0:j0 + n + 2 * m], sr8)
+                if got is not None and not (2 <= got[0] <= 2 * m - 2):
+                    got = None                      # Treffer am Rand des Suchbereichs: unsicher
+                if got is not None and got[1] > 7:
+                    vals.append(abs(got[0] - m) / sr8 * 1000)
+                    if vals[-1] > 2:
+                        ff.dbg(f"[Nachmessen] fertige Datei bei {ff.fmt_time(t)} ({sg['src']}): "
+                               f"{vals[-1]:.2f} ms, Güte {got[1]:.1f}")
+        if vals:
+            va = np.array(vals)
+            res["final_prec"] = dict(n=len(va), med=float(np.median(va)), p95=float(np.percentile(va, 95)),
+                                     max=float(va.max()))
+            txt = (f"Fertige Datei jede Sekunde nachgemessen: {len(va)} Stellen, Abweichung im Median "
+                   f"{np.median(va):.2f} ms, 95 % unter {np.percentile(va, 95):.2f} ms.")
+            if np.percentile(va, 95) > 2.0:
+                problems.append(txt + " Das ist mehr als erwartet – bitte anhören.")
+            else:
+                lines.append(txt)
     # Inhalt und Synchronität an Stichproben
     FE, FG = res.get("FE16"), res.get("FG16")
     if FE is not None and FG is not None:
@@ -2184,7 +2511,7 @@ def _verify_output(job, final, audio_files, video_info, n_subs, res, segs, log, 
         del xo
         FEf, FGf = A.fine_feat(FE.astype(np.float32)), A.fine_feat(FG.astype(np.float32))
         cand = [sg for sg in segs if sg["src"] in ("de", "en") and sg["b"] - sg["a"] >= 3.0]
-        if len(cand) > 40:
+        if len(cand) > 40 and not job.max_precision:
             cand = [cand[int(i)] for i in np.linspace(0, len(cand) - 1, 40)]
         n_ok, worst, bad_c, bad_s, n_quiet = 0, 0, [], [], 0
 
@@ -2564,7 +2891,7 @@ def build_segments(job, res, SR, log):
 
 def _frame_info(job, ea, da, en_info, de_info, res):
     """Wo die Standbilder für das Prüf-Fenster herkommen (Datei + Zeitumrechnung)."""
-    fi = dict(ratio=float(res["ratio"]), en_video=None, en_off=0.0, de_video=None, de_off=0.0)
+    fi = dict(ratio=float(res["ratio"]), en_video=None, en_off=0.0, de_video=None, de_off=0.0, de_map=res.get("warp"))
     if job.video_path:
         try:
             if ff.probe(job.video_path)["video"]:
@@ -2610,7 +2937,11 @@ def save_project(path, job, res, segs, warns):
                 segs=[{k: s_[k] for k in SEG_KEYS if k in s_} for s_ in segs], warns=warns,
                 base=[{k: s_[k] for k in SEG_KEYS if k in s_} for s_ in (res.get("base") or [])] or None,
                 checks=res.get("checks", []), edit_mode=bool(res.get("edit_mode")),
-                ampel=res.get("ampel"), different=res.get("different") or [])
+                ampel=res.get("ampel"), different=res.get("different") or [],
+                warp=res["warp"].to_json() if res.get("warp") is not None else None, tempo=res.get("tempo"),
+                tempo_curve=res.get("tempo_curve"), tempo_conf=res.get("tempo_conf"), G0_dur=res.get("G0_dur"),
+                keep_pitch_auto=getattr(job, "_keep_pitch", None), confidence=res.get("confidence"),
+                precision=res.get("precision"))
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1, default=float)
 
@@ -2631,7 +2962,12 @@ def load_project(path, job, log, warns):
                E_dur=data["E_dur"], G_dur=data["G_dur"], match_frac=data.get("match_frac", 1.0),
                errors=data.get("errors", []), transitions=data.get("transitions", []), speech_win={}, chunks=[],
                base=data.get("base"), checks=data.get("checks") or [], edit_mode=data.get("edit_mode", False),
-               different=data.get("different") or [])
+               different=data.get("different") or [],
+               warp=WP.TimeMap.from_json(data["warp"]) if data.get("warp") else None, tempo=data.get("tempo"),
+               tempo_curve=data.get("tempo_curve"), tempo_conf=data.get("tempo_conf"), G0_dur=data.get("G0_dur"),
+               confidence=data.get("confidence"), precision=data.get("precision"))
+    if data.get("keep_pitch_auto") is not None:
+        job._keep_pitch = bool(data["keep_pitch_auto"])
     warns += [w for w in data.get("warns", []) if w not in warns]
     log(f"Projekt geladen ({data.get('created', '?')}): Analyse wird übernommen.")
     return res, data["segs"]
@@ -2693,8 +3029,12 @@ def _export_parts(job, res, segs, en_info, de_info, ea, da, video_info, stem, lo
     labels = (RN(job), AN(job))
     ratio = res["ratio"]
     made = []
+    warped = res.get("warp") is not None
+    adj_time = (lambda x: WP.de_raw(res, x) + adj_off) if warped else None
+    wfile = (getattr(job, "_warp_files", {}) or {}).get(da["rel"]) if warped else None
     if job.parts_mode != "none":
-        parts = EX.parts_result(segs, ref_path, ref_off, job.de_path, adj_off, ratio, labels)
+        parts = EX.parts_result(segs, ref_path, ref_off, job.de_path, adj_off, ratio, labels, adj_time=adj_time,
+                                adj_audio=wfile if job.parts_mode in ("exact", "fast") else None)
         edl = os.path.join(job.out_dir, f"{stem}.Schnittliste.edl")
         otio = os.path.join(job.out_dir, f"{stem}.Schnittliste.otio")
         EX.write_edl(edl, stem, parts, fps)
@@ -2711,8 +3051,15 @@ def _export_parts(job, res, segs, en_info, de_info, ea, da, video_info, stem, lo
         if not de_info.get("video") and not vinfo:
             warns.append("Fanedit-Schnittliste: keine Videodatei vorhanden.")
         else:
+            fa = None
+            if wfile:       # schwankendes Tempo: entzerrte Tonspur als eigene Datei (läuft im Takt der Liste)
+                fa = os.path.join(job.out_dir, f"{stem}.Fanedit-Ton.flac")
+                ff.run([ff.FFMPEG, "-v", "error", "-y", "-i", wfile, "-c:a", "flac", "-sample_fmt", "s32",
+                        "-bits_per_raw_sample", "24", fa])
+                made.append(fa)
+                log(f"Fanedit: entzerrte Tonspur → {os.path.basename(fa)}")
             fparts, faudio = EX.parts_fanedit(segs, ref_path, ref_off, job.de_path, adj_off, ratio,
-                                              res.get("G_dur"), labels)
+                                              res.get("G_dur"), labels, adj_time=adj_time, adj_audio=fa)
             edl = os.path.join(job.out_dir, f"{stem}.Fanedit.edl")
             otio = os.path.join(job.out_dir, f"{stem}.Fanedit.otio")
             EX.write_edl(edl, stem + " (Fanedit)", fparts, fps, faudio)
@@ -2721,19 +3068,25 @@ def _export_parts(job, res, segs, en_info, de_info, ea, da, video_info, stem, lo
             n_ref = sum(1 for p in fparts if p["kind"] == "ref")
             log(f"Fanedit-Schnittliste: {len(fparts)} Teile ({n_ref} mit Bild der Referenz, {len(fparts) - n_ref} "
                 f"nur in {AN(job)}) → {os.path.basename(edl)}, {os.path.basename(otio)}")
-    if abs(float(ratio) - 1) > 1e-6 and made:
+    if warped and made:
+        log("Hinweis: Das Tempo der anzupassenden Fassung schwankt. In den Schnittlisten laufen ihre Teile mit dem "
+            "mittleren Tempo des jeweiligen Teils (in der EDL im Original-Tempo) – das Bild kann darin leicht "
+            "wandern. Der Ton der Einzeldateien und der Fanedit-Ton sind exakt entzerrt.")
+    elif abs(float(ratio) - 1) > 1e-6 and made:
         log(f"Hinweis: Tempo-Unterschied (Faktor {float(ratio):.6f}) steht nur in den .otio-Dateien; in der EDL "
             "laufen die Teile der anzupassenden Fassung im Original-Tempo.")
     P(1.0)
     return made
 
 
-def map_adj_cues(cues, segs, ratio, de_off):
-    """cues in Zeit der anzupassenden DATEI -> Zeit der Referenz-Spur (nur deutsche Stücke)."""
+def map_adj_cues(cues, segs, ratio, de_off, to_g=None):
+    """cues in Zeit der anzupassenden DATEI -> Zeit der Referenz-Spur (nur deutsche Stücke).
+    to_g: Tonspur-Zeit -> Analyse-Zeit (bei schwankendem Tempo), sonst mal ratio."""
     r = float(ratio)
+    to_g = to_g or (lambda t: t * r)
     out = []
     for a, b, txt in cues:
-        ga, gb = (a - de_off) * r, (b - de_off) * r
+        ga, gb = float(to_g(a - de_off)), float(to_g(b - de_off))
         pieces = []
         for s_ in segs:
             if s_["src"] != "de":
@@ -2793,6 +3146,9 @@ def _disk_check(job, en_info, dur, fmt, C, SR, bitrate, log, ask, n_tracks, ea=N
 
 def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     from_project = bool(job.project_file)
+    job._keep_pitch = None
+    job._warp_files = {}
+    job._force_tempo = False
     want_speech = bool(job.speech_cuts) and not from_project
     want_subs = job.subs_mode == "auto" and not same_lang(job)
     want_review = bool(job.review and review)
@@ -2874,16 +3230,29 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     if from_project:
         res, segs = load_project(job.project_file, job, log, warns)
         _to_samples(segs, SR)
+        if res.get("warp") is not None:
+            _warp_audio(job, res, [da] + extra, SR, T, log)
     else:
         res = _analyze(job, ea, da, log, T)
+        if res.get("warp") is not None:
+            _warp_audio(job, res, [da] + extra, SR, T, log)
         slope = _fine(job, ea, da, res, SR, layout, C, log, T, want_speech, want_subs)
-        if abs(slope) > 4e-6 and job.tempo_auto:
+        if abs(slope) > 4e-6 and job.tempo_auto and res.get("warp") is None:
             s_ = 1 + slope
             newr = Fraction(float(res["ratio"]) / s_).limit_denominator(20000)
             log(f"Leichte Tempoabweichung erkannt ({slope * 1e6:+.1f} ppm) – Analyse wird mit Faktor "
                 f"{float(newr):.7f} wiederholt.")
             res = _analyze(job, ea, da, log, T, forced_ratio=newr)
             res["tempo_name"] = f"individuell ({float(newr):.6f})"
+            slope = _fine(job, ea, da, res, SR, layout, C, log, T, want_speech, want_subs)
+        if res.get("warp") is None and res.get("tempo") is None and job.tempo_auto and \
+                not getattr(job, "_de_ts", False) and _wobbles(res["plan"]):
+            log("Der Versatz zwischen Referenz und anzupassender Spur schwankt hin und her (Gleichlauf, z. B. VHS) – "
+                "Analyse wird mit Tempo-Kurve wiederholt.")
+            job._force_tempo = True
+            res = _analyze(job, ea, da, log, T)
+            if res.get("warp") is not None:
+                _warp_audio(job, res, [da] + extra, SR, T, log)
             slope = _fine(job, ea, da, res, SR, layout, C, log, T, want_speech, want_subs)
         if abs(slope) > 4e-6:
             warns.append(f"Restliche Tempoabweichung von {slope * 1e6:+.1f} ppm (≈ "
@@ -2907,6 +3276,8 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
             _speech_masks(job, res, log, T, warns)
     if not from_project:
         segs, dyn = build_segments(job, res, SR, log)
+        if job.max_precision:
+            _precision_pass(job, res, segs, SR, log, T)
     else:                     # Projekt: gespeicherte Schnittliste unverändert übernehmen
         dyn = []
 
@@ -3031,7 +3402,8 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
                 cues = O.parse_srt(O.read_text_file(job.adj_subs_file))
                 lang3 = TR.iso3(job.adj_lang)
             de_off = da["start_time"] - de_info["start_time"]
-            mc = map_adj_cues(cues, segs, res["ratio"], de_off)
+            mc = map_adj_cues(cues, segs, res["ratio"], de_off,
+                              (lambda t: WP.de_from_raw(res, t)) if res.get("warp") is not None else None)
             if mc:
                 sub_sets.append((mc, lang3, f"{AN(job)} (angepasst)", False))
                 log(f"Untertitel der anzupassenden Fassung übertragen: {len(mc)} von {len(cues)} Zeilen.")
@@ -3167,6 +3539,6 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     for w_ in warns:
         log("Hinweis: " + w_)
     res["video_used"] = res.get("vE") is not None
-    for k_ in ("FE16", "FG16", "vE", "vG", "bw2", "masks"):    # Speicher freigeben (Warteschlange)
+    for k_ in ("FE16", "FG16", "vE", "vG", "bw2", "masks", "x8e", "x8g"):    # Speicher freigeben (Warteschlange)
         res.pop(k_, None)
     return dict(output=final, report=rep, warnings=warns, segments=segs, res=res, SR=SR, ampel=res["ampel"])

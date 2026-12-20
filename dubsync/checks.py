@@ -639,12 +639,12 @@ def unused_report(res, segs, an, warns, min_len=5.0):
                 un = _subtract(un, x0 - 0.5, x1 + 0.5, 0.0)
     un = [(a, b) for a, b in un if b - a >= min_len]
     res["unused_de"] = un
-    r = float(res["ratio"])
+    from .warp import de_raw
     tot = sum(b - a for a, b in un)
     if un:
         warns.append(f"{len(un)} Teil(e) von {an} ({tot:.0f} s) werden nirgends verwendet – meist Szenen, die es nur "
-                     f"in dieser Fassung gibt: " + ", ".join(f"{ff.fmt_time(a / r)}–{ff.fmt_time(b / r)}"
-                                                             for a, b in un[:8])
+                     f"in dieser Fassung gibt: " + ", ".join(f"{ff.fmt_time(de_raw(res, a))}–"
+                                                             f"{ff.fmt_time(de_raw(res, b))}" for a, b in un[:8])
                      + (" …" if len(un) > 8 else ""))
     return tot
 
@@ -717,6 +717,12 @@ def traffic_light(res, segs, checks, warns_extra=()):
         yellow.append(f"{nerr} Empfangsfehler")
     if sum(b - a for a, b in res.get("unused_de", [])) >= 30:
         notes.append("Teile der anzupassenden Spur unbenutzt")   # meist Szenen nur in dieser Fassung
+    tp = res.get("tempo") or {}
+    if tp.get("kind") == "variable":
+        notes.append(f"Tempo der anzupassenden Fassung schwankte ({tp.get('kmin', 1):.3f}–{tp.get('kmax', 1):.3f}), "
+                     "ausgeglichen")
+    elif tp.get("kind") == "constant":
+        notes.append(f"ungewöhnliches Tempo frei gemessen (Faktor {tp.get('factor', 1):.4f})")
     yellow += list(warns_extra)
     info = (" Zur Info: " + "; ".join(notes) + ".") if notes else ""
     if red:

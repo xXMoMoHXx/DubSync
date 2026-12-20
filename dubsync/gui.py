@@ -650,7 +650,17 @@ class App(tk.Tk):
         self.review_var = tk.BooleanVar(value=True)
         self.xfade = tk.IntVar(value=20)
         self.maxshift = tk.IntVar(value=15)
+        self.max_prec = tk.BooleanVar(value=False)
         r = 0
+        f = ttk.Frame(opt)
+        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Checkbutton(f, variable=self.max_prec).pack(side="left")
+        lb = ttk.Label(f, text="Maximale Genauigkeit (sehr langsam)", font="DSNormalBold", cursor="hand2")
+        lb.pack(side="left")
+        lb.bind("<Button-1>", lambda e: self.max_prec.set(not self.max_prec.get()))
+        ttk.Label(f, text="  – viel dichter messen, jedes Stück nachmessen und nachbessern, Sicherheit je Stelle "
+                          "(etwa 3- bis 10-mal so lange)", style="Hint.TLabel").pack(side="left")
+        r += 1
         f = ttk.Frame(opt)
         f.grid(row=r, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(f, text="Lautstärke der eingefügten Stellen an die angepasste Spur angleichen (EBU R128)",
@@ -661,7 +671,7 @@ class App(tk.Tk):
         r += 1
         f = ttk.Frame(opt)
         f.grid(row=r, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(f, text="Tempo automatisch erkennen und angleichen (PAL u. a.)",
+        ttk.Checkbutton(f, text="Tempo automatisch erkennen und angleichen (PAL, freies und schwankendes Tempo)",
                         variable=self.tempo).pack(side="left")
         ttk.Checkbutton(f, text="dabei Tonhöhe unverändert lassen (sonst wird sie korrigiert)",
                         variable=self.keep_pitch).pack(side="left", padx=12)
@@ -1396,7 +1406,7 @@ class App(tk.Tk):
                    fmt=self.fmt.get(), bitrate="" if self.bitrate.get() == "Automatisch" else self.bitrate.get(),
                    channels=CHANNEL_CHOICES[self.channels.get()], sample_rate=SR_CHOICES[self.srate.get()],
                    loudness=self.loud.get(), extra_gain_db=extra, tempo_auto=self.tempo.get(),
-                   keep_pitch=self.keep_pitch.get(), upmix=self.upmix.get(), mux_mkv=self.out_mode.get() != "audio",
+                   keep_pitch=self.keep_pitch.get(), upmix=self.upmix.get(), max_precision=self.max_prec.get(), mux_mkv=self.out_mode.get() != "audio",
                    audio_copy=self.out_mode.get() == "both", video_path=video_path,
                    parts_mode=next((k for k, v in EXP.PART_MODES.items() if v == self.parts_mode.get()), "none"),
                    fanedit=self.fanedit.get(),
@@ -1693,7 +1703,7 @@ class App(tk.Tk):
     def _settings_vars(self):
         return {"channels": self.channels, "srate": self.srate,
                 "mux": self.mux, "out_mode": self.out_mode, "keep_orig": self.keep_orig, "track_title": self.track_title,
-                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch, "upmix": self.upmix,
+                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch, "upmix": self.upmix, "max_prec": self.max_prec,
                 "chapters": self.chapters, "previews": self.previews, "review": self.review_var, "xfade": self.xfade,
                 "maxshift": self.maxshift, "speech_cuts": self.speech_cuts, "speech_ext": self.speech_ext,
                 "wmodel": self.wmodel, "deepl_key": self.deepl_key, "wdevice": self.wdevice,
