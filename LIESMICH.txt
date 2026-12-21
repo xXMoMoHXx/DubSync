@@ -1,4 +1,4 @@
-DubSync – Version 2.2 Test D
+DubSync – Version 2.2 Test E
 =======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -209,7 +209,7 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
   nach einer Änderung oder "Rückgängig" der Ton neu zusammengesetzt wird.
 - Timeline: Mausrad = zoomen, ziehen = verschieben, Klick = hinspringen.
   Farben: Blau = anzupassende Spur, Hellblau = gedehnt/verschoben/geändert,
-  Rot = Referenz, Gelb = Stille. Darunter Sicherheit (grün/gelb/rot) und die
+  Rot = Referenz, Gelb = Stille, Grau = wird nicht eingesetzt (Fan-Cut). Darunter Sicherheit (grün/gelb/rot) und die
   Übersicht über den ganzen Film. Die kompletten Spuren beider Fassungen sind immer zu
   sehen; die deutsche zeigt jedes Stück dort, wo es im Ergebnis landet (Lücke = dort
   fehlt Deutsch). Zum Bearbeiten der ganzen Spuren hineinzoomen (unter 1½ Minuten).
@@ -229,6 +229,30 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
   Versatz durch, nur Anfang/Ende ohne Ton bleiben Referenz. Mit "Rückgängig" zurück.
 - "Übernehmen und schreiben" erstellt die Datei. Die Änderungen stehen auch in der
   Projektdatei.
+- "Speichern und später weitermachen" (neu in 2.2): speichert alles samt deinen
+  Änderungen in die Projektdatei und bricht den Auftrag ohne Datei ab. Später die
+  Projektdatei laden (Menü "Projekt (gespeicherte Analyse) laden …" bzw. "--project") – das Kontrollfenster öffnet sich
+  wieder mit genau deinem Stand. Das Fenster hat jetzt auch Minimieren/Maximieren.
+
+WAS BEDEUTEN FARBEN, TEMPO UND dB? (neu in 2.2)
+- Info-Zeile "Tempo": "unverändert (×1,0000) – nur verschoben" heißt, das Stück läuft
+  in Originalgeschwindigkeit, es liegt nur zeitlich woanders. Steht dort ×1,0010 o. Ä.,
+  wird es gedehnt/gestaucht. Die Zeile "Hellblau, weil:" nennt den Grund (verschoben,
+  gedehnt, von Hand geändert, lauter/leiser).
+- Tempo-Anpassung, ähnlich wie bei tsMuxeR: Laufen beide Fassungen gleich schnell,
+  wird NICHTS gedehnt – die Stücke werden nur verschoben und geschnitten. Gedehnt wird
+  nur, wenn die Fassungen messbar verschieden schnell sind (z. B. PAL 25 gegen Kino
+  23,976 = ×1,0427) oder das Tempo im Film schwankt (alte Abtastungen, TV-Aufnahmen;
+  Option "Maximale Genauigkeit"). Der Ton wird dann in der Tonhöhe korrigiert.
+- dB: "Lautstärke-Korrektur dieses Stücks: −1,5 dB (automatisch)" ist die Anpassung des
+  ganzen Stücks an die Umgebung (oder "(von Hand)" mit den Knöpfen −3/−1/+1/+3 dB).
+  "Sprung +8 dB" auf der Timeline ist dagegen der Pegelunterschied genau an einem
+  Übergang zwischen zwei Stücken – ein Hinweis, dass man dort hinhören sollte.
+- Übergänge (▼): In der Info-Zeile "Übergang Anfang/Ende" steht, warum dort ein
+  Übergang ist (Quelle wechselt, Schnitt mit übersprungener Zeit, feine Nachführung
+  des Versatzes …). Übergänge, an denen sich nichts ändert, werden automatisch
+  zusammengefasst. Rechtsklick → "Übergang am Anfang/Ende entfernen" verbindet zwei
+  Stücke von Hand (Strg+Z macht es rückgängig).
 
 KLEINE BILDSCHIRME (neu in 2.2)
 Hauptfenster, Kontrollfenster und "Name suchen" passen sich kleinen Bildschirmen an
@@ -426,6 +450,46 @@ Oben bei den Quellen: Modus "Fan-Cut". Dann heißen die Felder:
 Beispiel: deutsche Kinofassung in 1080p als Hauptfassung, längere VHS-Aufnahme als
 Ergänzung. Die Sprache ist egal (deutsch/deutsch, englisch/englisch oder gemischt).
 
+Neu in 2.2 Test E:
+- Gleiche Sprache zuerst: Hat die Hauptfassung eine Tonspur in der Sprache der
+  Ergänzung (z. B. Englisch), sucht DubSync die Szenen mit DIESER Spur – das ist viel
+  genauer. Deutsch und alle anderen Spuren werden danach genau gleich geschnitten.
+  Gibt es keine solche Spur, steht ein Hinweis im Protokoll.
+- Keine doppelten Szenen: Vor dem Einsetzen wird jede Szene per Bild mit der
+  Hauptfassung verglichen. Ist sie dort schon vorhanden (z. B. an anderer Stelle oder
+  mit anderer Musik, typisch bei Workprints), wird sie NICHT eingesetzt – im
+  Kontrollfenster grau ("doppelt – nicht einsetzen"), darunter das Bild der Stelle in
+  der Hauptfassung.
+- Mindestlänge (Reiter "Fan-Cut", Standard 3 s): Kürzere Stücke werden nicht
+  automatisch eingesetzt (meist nur Schnitt-Unterschiede von ein paar Bildern). Sie
+  stehen grau im Kontrollfenster; Rechtsklick → "Diese Stelle einsetzen" setzt sie
+  doch ein (und umgekehrt "NICHT einsetzen").
+- Vor dem Start: Kann die Hauptfassung nicht per Smart-Cut kopiert werden (z. B.
+  VC-1 von Blu-ray, MPEG-2), misst DubSync kurz die Kodier-Geschwindigkeit, nennt die
+  ungefähre Dauer und fragt, ob es losgehen soll.
+- Schneller: Die Tempo-Verfolgung läuft im Fan-Cut nur, wenn sie nötig ist, nutzt
+  alle Prozessorkerne und eine schnelle Grobsuche. Die Bildprüfung am Ende prüft nur
+  die kopierten Stücke und baut höchstens einmal gezielt nach (kein blindes Neubauen).
+- Name: Ergebnis heißt automatisch "<Hauptfassung>.FanCut.mkv".
+
+AUSSCHNITT-FENSTER (neu in 2.2 Test E)
+Häkchen "Ausschnitt vor dem Schreiben im Crop-Fenster prüfen" (Reiter "Fan-Cut"). Links das Bild der
+Ergänzung groß, rechts das Ergebnis:
+- Mausrad = zoomen (an der Mausposition), rechte oder mittlere Maustaste ziehen =
+  Bild verschieben, "Ganzes Bild" = alles einpassen.
+- Rahmen ziehen: an den Kanten und Ecken größer/kleiner, innen verschieben, außerhalb
+  einen neuen Rahmen aufziehen. Pfeiltasten = 1 Pixel, mit Umschalt 10 Pixel.
+- Felder Oben/Unten/Links/Rechts: Zahlen eintippen (Pixel, die abgeschnitten werden) –
+  der Rahmen folgt; ziehst du den Rahmen, ändern sich die Zahlen mit.
+- Anzeige von Größe und Seitenverhältnis (Ergänzung vs. Hauptfassung, mit Hinweis
+  "gestreckt/gestaucht"); "Seitenverhältnis der Hauptfassung halten" sperrt das Verhältnis.
+- Knöpfe: "Kein Zuschnitt", "Automatik: Bild füllen" (Vorschlag ohne die schwarzen
+  Balken der Ergänzung), "Automatik: Maßstab wie Hauptfassung", "Ganzes Bild mit
+  Rändern". Ist die Automatik unsicher, steht das dabei.
+- Rechts: nur Ergebnis, nebeneinander mit der Hauptfassung oder überlagert (Regler).
+- Szenen-Regler: durch alle eingesetzten Szenen blättern. Ein Ausschnitt für alle,
+  oder "Eigener Ausschnitt nur für diese Szene".
+
 Geprüft wird wie beim Dubben (Analyse, Prüfpunkte, Kontrollfenster, Ampel, Bericht). Im
 Kontrollfenster gibt es zwei Bildzeilen: oben die Ergänzung, darunter die Hauptfassung an
 derselben Stelle ("fehlt – wird eingesetzt" = Szene aus der Ergänzung).
@@ -446,16 +510,15 @@ Bild (Reiter "Fan-Cut"):
   Halbbilder der Hauptfassung entfernen.
 - Eingesetzte Szenen: Halbbilder/Pulldown werden erkannt und entfernt, Bildrate wird
   angeglichen (Bilder weglassen/doppeln oder Zwischenbilder berechnen), Ausschnitt und
-  Seitenverhältnis automatisch (oder von Hand: Zoom, Versatz, Seitenverhältnis), schwarze
+  Seitenverhältnis automatisch (oder von Hand: Pixel oben/unten/links/rechts), schwarze
   Balken wie in der Hauptfassung, Farbe/Helligkeit automatisch angeglichen, SDR ↔ HDR
-  umgerechnet. Vor dem Schreiben zeigt eine Vorschau beide Bilder nebeneinander zum
-  Prüfen und Nachstellen.
+  umgerechnet. Auf Wunsch vorher das Ausschnitt-Fenster (siehe oben).
 - Externe Bearbeitung (z. B. VHS-Upscaler): DubSync speichert die eingesetzten Szenen
   verlustfrei im Ordner "<Name>_Szenen\1_Original", wartet, und übernimmt die Dateien mit
   gleichem Namen aus "<Name>_Szenen\2_Bearbeitet" (Endung und Bildrate egal).
 - Dolby Vision: die Zusatz-Ebene wird entfernt, HDR10 bleibt.
-Nach dem Schreiben wird die fertige Datei Bild für Bild dekodiert und mit der
-Hauptfassung verglichen; fehlerhafte Stücke werden neu kodiert, notfalls alles.
+Nach dem Schreiben werden die kopierten Stücke Bild für Bild mit der Hauptfassung
+verglichen; ein fehlerhaftes Stück wird gezielt neu kodiert (höchstens ein Durchgang).
 Platzbedarf: etwa doppelt so viel wie die Hauptfassung groß ist.
 Ergebnis: <Hauptfassung>.FanCut.mkv (Name änderbar) und der Bericht mit Abschnitt "Fan-Cut".
 
@@ -569,7 +632,7 @@ KOMMANDOZEILE (ohne Fenster)
    .venv\Scripts\python.exe -m dubsync --fancut --de haupt.mkv --en ergaenzung.mkv --out Zielordner
         [--fc-full] [--fc-encoder x264|x265|nvenc_h264|nvenc_hevc] [--fc-crf 18]
         [--fc-preset slow] [--fc-res 1080] [--fc-deint auto|bwdif|ivtc|off] [--fc-interp]
-        [--fc-manual zoom,dx,dy,seitenverh.] [--fc-no-color] [--fc-no-bars]
+        [--fc-crop links,oben,rechts,unten] [--fc-min 3] [--fc-no-color] [--fc-no-bars]
    Fertige Datei prüfen (und mit --repair eine reparierte Kopie anlegen):
    .venv\Scripts\python.exe -m dubsync --check-file film.mkv [--repair]
 

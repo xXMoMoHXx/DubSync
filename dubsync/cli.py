@@ -56,7 +56,10 @@ def main(argv=None):
     ap.add_argument("--fc-res", default="keep")
     ap.add_argument("--fc-deint", default="auto", choices=["auto", "bwdif", "ivtc", "off"])
     ap.add_argument("--fc-interp", action="store_true", help="Bildrate mit Zwischenbildern umrechnen")
-    ap.add_argument("--fc-manual", default="", help="Ausschnitt von Hand: zoom,dx,dy,seitenverh. z. B. 1.1,0,0,1")
+    ap.add_argument("--fc-crop", default="", help="Zuschnitt der Ergänzung von Hand: links,oben,rechts,unten "
+                    "in Bildpunkten (negativ = Rand anfügen), z. B. 8,60,8,60")
+    ap.add_argument("--fc-min", type=float, default=3.0, help="Einsätze kürzer als so viele Sekunden nicht "
+                    "automatisch einsetzen (0 = alle)")
     ap.add_argument("--fc-no-color", action="store_true")
     ap.add_argument("--fc-no-bars", action="store_true")
     a = ap.parse_args(argv)
@@ -74,9 +77,12 @@ def main(argv=None):
         job.fc_preset, job.fc_res, job.fc_deint = a.fc_preset, a.fc_res, a.fc_deint
         job.fc_fpsconv = "interp" if a.fc_interp else "drop"
         job.fc_color, job.fc_bars, job.fc_frame_review = not a.fc_no_color, not a.fc_no_bars, False
-        if a.fc_manual:
-            z, dx, dy, asp = (float(x) for x in a.fc_manual.split(","))
-            job.fc_frame, job.fc_zoom, job.fc_dx, job.fc_dy, job.fc_aspect = "manual", z, dx, dy, asp
+        job.fc_min_s = max(0.0, a.fc_min)
+        if a.fc_crop:
+            from .fancut import parse_crop
+            if not parse_crop(a.fc_crop):
+                ap.error("--fc-crop: vier Zahlen links,oben,rechts,unten")
+            job.fc_frame, job.fc_crop = "manual", a.fc_crop
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
     if a.subs_auto:
@@ -104,18 +110,6 @@ def check_file(argv):
     ap = argparse.ArgumentParser(prog="dubsync --check-file")
     ap.add_argument("path")
     ap.add_argument("--repair", action="store_true", help="bei Fehlern eine reparierte Kopie anlegen")
-    ap.add_argument("--fancut", action="store_true",
-                    help="Fan-Cut: --de = Hauptfassung (komplett), --en = Ergänzung (liefert fehlende Szenen)")
-    ap.add_argument("--fc-full", action="store_true", help="Fan-Cut komplett neu kodieren (statt Smart-Cut)")
-    ap.add_argument("--fc-encoder", default="x264", choices=["x264", "x265", "nvenc_h264", "nvenc_hevc"])
-    ap.add_argument("--fc-crf", type=float, default=18.0)
-    ap.add_argument("--fc-preset", default="slow")
-    ap.add_argument("--fc-res", default="keep")
-    ap.add_argument("--fc-deint", default="auto", choices=["auto", "bwdif", "ivtc", "off"])
-    ap.add_argument("--fc-interp", action="store_true", help="Bildrate mit Zwischenbildern umrechnen")
-    ap.add_argument("--fc-manual", default="", help="Ausschnitt von Hand: zoom,dx,dy,seitenverh. z. B. 1.1,0,0,1")
-    ap.add_argument("--fc-no-color", action="store_true")
-    ap.add_argument("--fc-no-bars", action="store_true")
     a = ap.parse_args(argv)
     r = filecheck.check_file(a.path, print, ask_repair=lambda t: a.repair)
     print("OK" if r["ok"] else "PROBLEME")

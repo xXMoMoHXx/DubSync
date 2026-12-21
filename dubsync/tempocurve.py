@@ -169,7 +169,7 @@ def _local(win, CG, P, e, pred, s0, R):
 
 
 def _track_range(CE, CG, maxshift, max_mode, e_from, e_to, keep_from, keep_to, s_hint=1.0, progress=None,
-                 init=None, step=None, raw_out=False):
+                 init=None, step=None, raw_out=False, quick=False):
     """Verfolgen über die Fenster-Anfänge e_from..e_to (Merkmalsbilder); geliefert werden nur Treffer mit
     keep_from <= e < keep_to. Normal: jedes Fenster im Abstand STEP. Maximale Genauigkeit: erst grob (3×STEP),
     dann fein (STEP) nur dort, wo sich das Tempo ändert, die Lage knickt, die Übereinstimmung schwach ist oder
@@ -214,7 +214,7 @@ def _track_range(CE, CG, maxshift, max_mode, e_from, e_to, keep_from, keep_to, s
                         found = b
         if found is None and (last is None or lost % acq_every == acq_every - 1) and n_acq < 400:
             n_acq += 1
-            if max_mode and last is not None and n_try % 3 != 2:
+            if (max_mode or quick) and last is not None and n_try % 3 != 2:
                 # gestufte Neusuche: erst ±3 min um die erwartete Lage und nahe am bisherigen Tempo, nur jedes dritte
                 # Mal den ganzen Bereich mit allen Tempi
                 e0, g0, s0 = last
@@ -222,8 +222,10 @@ def _track_range(CE, CG, maxshift, max_mode, e_from, e_to, keep_from, keep_to, s
                 near = coarse[np.abs(coarse - s0) <= 0.035]
                 found = _acquire(win, CG, e, s_hint, pred - 18000, pred + 18000, near if len(near) else coarse)
             else:
+                # weite Suche zweistufig (¼ Bildrate, dann voll) – bei normaler Genauigkeit nur im Gerüst für
+                # mehrere Kerne, damit die normale Verfolgung auf einem Kern unverändert bleibt
                 found = _acquire(win, CG, e, s_hint, e * s_hint - maxshift, e * s_hint + maxshift, coarse,
-                                 fast=bool(max_mode))
+                                 fast=bool(max_mode) or step is not None or quick)
             n_try += 1
         if found is None:
             lost += 1
@@ -351,7 +353,7 @@ def _par_worker(a):
     try:
         CE = np.ndarray(shape_e, dtype=np.float32, buffer=me.buf)
         CG = np.ndarray(shape_g, dtype=np.float32, buffer=mg.buf)
-        return _track_range(CE, CG, maxshift, mx, e_from, e_to, kf, kt, s_hint, init=init)
+        return _track_range(CE, CG, maxshift, mx, e_from, e_to, kf, kt, s_hint, init=init, quick=True)
     finally:
         del CE, CG
         me.close()
@@ -399,7 +401,7 @@ def _track_parallel(CE, CG, maxshift, max_mode, progress, s_hint, nw, CSTEP):
         # Gerüst: alle 30 s ein Treffer (auf einem Kern, schnell) – jeder Abschnitt startet am letzten Gerüst-Punkt
         # davor, statt selbst im ganzen Film neu zu suchen
         t_g = time.time()
-        skel = _track_range(CE, CG, maxshift, max_mode, 0, nE, 0, nE, s_hint, step=10 * CSTEP, raw_out=True,
+        skel = _track_range(CE, CG, maxshift, max_mode, 0, nE, 0, nE, s_hint, step=10 * CSTEP, raw_out=True, quick=True,
                             progress=(lambda f: progress(0.1 * f)) if progress else None)
         ff.dbg(f"[Tempo] Gerüst: {len(skel)} Punkte in {time.time() - t_g:.1f} s")
         jobs = []
@@ -963,9 +965,10 @@ def refine(xe, xg, sr, pairs, modes, max_mode, log, progress=None, iters=None):
 # ---------------------------------------------------------------------------
 # Gesamt
 # ---------------------------------------------------------------------------
-def gate(chunks, match_frac, max_mode, force=False):
+def gate(chunks, match_frac, max_mode, force=False, fan=False):
     """Lohnt sich die Tempo-Prüfung? Bei Maximalgenauigkeit immer; sonst, wenn viele Abschnitte nicht passen
-    oder der Versatz zwischen benachbarten Abschnitten ständig ein wenig wandert."""
+    oder der Versatz zwischen benachbarten Abschnitten ständig ein wenig wandert.
+    fan: Fan-Cut – dort fehlen gewollt viele Abschnitte; das allein ist kein Hinweis auf schwankendes Tempo."""
     if force:
         return True, "Versatz der Messpunkte schwankt hin und her"
     if max_mode:
@@ -978,7 +981,7 @@ def gate(chunks, match_frac, max_mode, force=False):
             if 3 <= abs(d2 - d1) <= 80:
                 wob += 1
     wf = wob / n if n else 0.0
-    if match_frac < 0.9:
+    if match_frac < 0.9 and not fan:
         return True, f"nur {match_frac * 100:.0f} % der Abschnitte gefunden"
     if n >= 10 and wf > 0.08:
         return True, f"Versatz wandert in {wf * 100:.0f} % der Abschnitte"

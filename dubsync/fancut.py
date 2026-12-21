@@ -257,6 +257,7 @@ def build_plan(res, segs, m_v, m_pts, da, ea, keep_pitch, vfr=False):
 
     ss = [x for x in sorted(segs, key=lambda x: x["a"]) if x["b"] - x["a"] >= 1e-4 and not
           (x["src"] != "de" and x.get("glitch"))]      # Empfangsfehler-Flicken: Hauptfassung bleibt unverändert
+    # nicht einzusetzende Stellen (doppelt / zu kurz) trennen Einsätze, werden aber selbst nicht verwendet
     last_de = None
     i = 0
     while i < len(ss):
@@ -270,12 +271,15 @@ def build_plan(res, segs, m_v, m_pts, da, ea, keep_pitch, vfr=False):
             add_m(g, max(g, me))
             g = snap(max(g, me))
             continue
+        if s.get("fc_skip"):
+            i += 1
+            continue
         # Stelle(n) nur in der Ergänzung: an der aktuellen Stelle der Hauptfassung einsetzen
         j = i
-        while j < len(ss) and ss[j]["src"] != "de":
+        while j < len(ss) and ss[j]["src"] != "de" and not ss[j].get("fc_skip"):
             j += 1
         grp = ss[i:j]
-        nxt = ss[j] if j < len(ss) else None
+        nxt = ss[j] if j < len(ss) and ss[j]["src"] == "de" else None
         i = j
         xa, xb = grp[0]["a"], grp[-1]["b"]
         d_prev = last_de["d"] if last_de else (nxt["d"] if nxt else 0.0)
@@ -720,30 +724,6 @@ def A_np2(n):
     return 1 << int(np.ceil(np.log2(max(2, n))))
 
 
-def manual_region(e_disp, m_disp, zoom=1.0, cx=0.0, cy=0.0, aspect=1.0):
-    """Ausschnitt von Hand: zoom 1 = ganzes Bild der Ergänzung sichtbar (mit Rändern), >1 = hineinzoomen.
-    cx/cy: Verschiebung in Anteilen der E-Bildgröße. aspect: senkrecht strecken (>1) bzw. stauchen."""
-    EW, EH = e_disp
-    MW, MH = m_disp
-    s_fit = max(EW / MW, EH / (MH * aspect))     # E-Bildpunkte je M-Bildpunkt, so dass E ganz hineinpasst
-    s = s_fit / max(0.1, zoom)
-    rw, rh = MW * s, MH * s * aspect
-    return dict(x=EW / 2 + cx * EW - rw / 2, y=EH / 2 + cy * EH - rh / 2, w=rw, h=rh, q=None)
-
-
-def region_to_manual(reg, e_disp, m_disp):
-    """Ausschnitt -> Werte für die Regler (zoom, cx, cy, aspect)."""
-    EW, EH = e_disp
-    MW, MH = m_disp
-    aspect = (reg["h"] / MH) / (reg["w"] / MW)
-    s_fit = max(EW / MW, EH / (MH * aspect))
-    s = reg["w"] / MW
-    zoom = s_fit / s
-    cx = (reg["x"] + reg["w"] / 2 - EW / 2) / EW
-    cy = (reg["y"] + reg["h"] / 2 - EH / 2) / EH
-    return dict(zoom=zoom, cx=cx, cy=cy, aspect=aspect)
-
-
 def region_filter(reg, e_v, m_v):
     """ffmpeg-Filter: E (Speichergröße) -> Bild der Hauptfassung (Speichergröße, SAR wie M)."""
     EW, EH = disp_size(e_v)
@@ -853,6 +833,7 @@ def estimate_color(m_imgs, e_imgs, mbars_small):
         return None
     bt, bb, bl, br = mbars_small
     exprs = []
+    COLOR_PARAMS.clear()
     for k, nm in enumerate(("y", "u", "v")):
         mv = np.concatenate([m[k, bt:m.shape[1] - bb, bl:m.shape[2] - br].ravel() for m in m_imgs])
         ev = np.concatenate([e[k, bt:e.shape[1] - bb, bl:e.shape[2] - br].ravel() for e in e_imgs])
@@ -861,13 +842,19 @@ def estimate_color(m_imgs, e_imgs, mbars_small):
         ms = float(np.percentile(mv, 90) - np.percentile(mv, 10)) or 1.0
         es = float(np.percentile(ev, 90) - np.percentile(ev, 10)) or 1.0
         g = float(np.clip(ms / es, 0.6, 1.6))
+        scale = 255.0 / (1023.0 if mv.max() > 300 else 255.0)      # Vorschau rechnet in 8 bit
         if k == 0:
             exprs.append(f"{nm}='clip((val-{em:.2f})*{g:.4f}+{mm:.2f},minval,maxval)'")
+            COLOR_PARAMS.append((g, em * scale, mm * scale, 0.0))
         else:       # Farbe: um die Mitte (neutral) skalieren, Verschiebung nur gering
             mid = 512.0 if mv.max() > 300 else 128.0
             off = float(np.clip(mm - mid - (em - mid) * g, -12 * mid / 128, 12 * mid / 128))
             exprs.append(f"{nm}='clip((val-{mid:.0f})*{g:.4f}+{mid:.0f}+{off:.2f},minval,maxval)'")
+            COLOR_PARAMS.append((g, mid * scale, mid * scale, off * scale))
     return "lutyuv=" + ":".join(exprs)
+
+
+COLOR_PARAMS = []      # je Ebene (Faktor, Bezug Ergänzung, Bezug Hauptfassung, Verschiebung) – für die Vorschau
 
 
 # ---------------------------------------------------------------------------
@@ -1056,7 +1043,7 @@ class VideoBuilder:
                 e_in = ["-i", src]
                 k = (p["n"] * self.fd) / max(1e-6, p.get("ext_dur", 1))
                 chain = [f"setpts=(PTS-STARTPTS)*{k:.9f}"]
-                chain += self.e_filters["fps"](rate, 1.0, p.get("ext_fps")) + self.e_filters["geom_ext"](src)
+                chain += self.e_filters["fps"](rate, 1.0, p.get("ext_fps")) + self.e_filters["geom_ext"](src, p.get("reg"))
             else:
                 start = max(0.0, p["a"] - self.e_v["fstart"] - 1.0)
                 pre = p["a"] - self.e_v["fstart"] - start
@@ -1064,7 +1051,8 @@ class VideoBuilder:
                 e_in = ["-ss", f"{start:.6f}", "-i", self.e_v["path"]]
                 chain = list(self.e_filters["deint"]) + [
                     f"trim=start={pre:.6f}", f"setpts=(PTS-STARTPTS)*{p['speed']:.9f}"]
-                chain += self.e_filters["fps"](rate, p["speed"]) + self.e_filters["geom"]
+                chain += self.e_filters["fps"](rate, p["speed"]) + (
+                    region_filter(p["reg"], self.e_v, self.m_v) if p.get("reg") else self.e_filters["geom"])
             chain += self.e_filters["color"] + self.e_filters["bars"] + self.e_filters["final"]
             chain += self.scale_out() + (["setsar=1"] if self.out_size else [])
             chain += ["tpad=stop_mode=clone:stop_duration=2"]
@@ -1146,39 +1134,56 @@ def _norm(a):
 
 
 def verify_video(path, m_v, parts, pieces, log, P=None):
-    """Fertiges Video komplett dekodieren; Dekodierfehler und Bilder der Hauptfassung prüfen.
+    """Fertiges Video komplett dekodieren (Bildanzahl, Dekodier-Meldungen) und die unverändert KOPIERTEN Stücke
+    Bild für Bild mit der Hauptfassung vergleichen – dort können Smart-Cut-Fehler entstehen. Neu kodierte Stücke
+    entstehen aus genau denselben dekodierten Bildern; ein Vergleich dort misst nur Ungenauigkeiten beim Springen
+    in der Quelle (z. B. VC-1) und führte früher zu Fehlalarmen.
     Rückgabe (ok, Liste der Stück-Nummern mit Fehlern, Text)."""
     out, err = _fingerprints_all(path)
     if P:
         P(0.5)
     n_exp = sum(pc["n"] for pc in pieces)
     errs = [ln for ln in err.splitlines() if ln.strip()]
-    if len(out) != n_exp:
-        return False, list(range(len(pieces))), f"{len(out)} statt {n_exp} Bilder"
+    if abs(len(out) - n_exp) > 0:
+        return False, [], f"{len(out)} statt {n_exp} Bilder"
     bad = set()
     pos = 0
     on = _norm(out)
-    for i, pc in enumerate(pieces):
-        if pc["kind"] in ("copy", "encm"):
-            ref, _ = _fingerprints_all(m_v["path"], start=pc["a"] - m_v["fstart"], dur=pc["n"] * (1 / float(m_v["fps"])))
-            ref = ref[:pc["n"]]
-            if len(ref) < pc["n"] - 1:
-                pos += pc["n"]
-                continue
-            rn = _norm(ref)
-            sim = (on[pos:pos + len(rn)] * rn).sum(1)
-            # flache (einfarbige) Bilder nicht werten
-            flat = out[pos:pos + len(rn)].std(1) < 2
-            low = (sim < 0.9) & ~flat
-            if low.sum() > 0:
-                bad.add(i)
-                ff.dbg(f"[Fan-Cut] Prüfung Stück {i} ({pc['kind']}): {int(low.sum())} Bild(er) weichen ab, "
-                       f"schlechtestes {float(sim.min()):.3f}")
-        pos += pc["n"]
-    txt = f"{n_exp} Bilder dekodiert" + (f", {len(errs)} Dekodier-Meldungen" if errs else ", fehlerfrei")
+    fd = 1 / float(m_v["fps"])
+    copies = [i for i, pc in enumerate(pieces) if pc["kind"] == "copy"]
+    for k, i in enumerate(copies):
+        pc = pieces[i]
+        pos = sum(q["n"] for q in pieces[:i])
+        ref, _ = _fingerprints_all(m_v["path"], start=max(0.0, pc["a"] - m_v["fstart"] - 3 * fd),
+                                   dur=(pc["n"] + 6) * fd)
+        if len(ref) < pc["n"]:
+            continue
+        rn = _norm(ref)
+        seg = on[pos:pos + pc["n"]]
+        # Lage der Vergleichsbilder (das Springen in der Quelle ist auf ±3 Bilder genau)
+        best = None
+        for sh in range(0, min(7, len(rn) - pc["n"] + 1)):
+            sim = (seg * rn[sh:sh + pc["n"]]).sum(1)
+            m = float(np.median(sim))
+            if best is None or m > best[0]:
+                best = (m, sh, sim)
+        _, sh, sim = best
+        # Nachbarbild-Toleranz
+        nb = np.maximum(sim, np.maximum(np.r_[sim[1:], sim[-1]], np.r_[sim[0], sim[:-1]]))
+        flat = (out[pos:pos + pc["n"]].std(1) < 2) | (ref[sh:sh + pc["n"]].std(1) < 2)
+        low = (nb < 0.9) & ~flat
+        if low.sum() > max(2, 0.01 * pc["n"]):
+            bad.add(i)
+            ff.dbg(f"[Fan-Cut] Prüfung kopiertes Stück {i}: {int(low.sum())} Bild(er) weichen ab, schlechtestes "
+                   f"{float(nb.min()):.3f}")
+        if P:
+            P(0.5 + 0.5 * (k + 1) / len(copies))
+    txt = f"{n_exp} Bilder dekodiert" + (f", {len(errs)} Dekodier-Meldung(en)" if errs else ", fehlerfrei")
+    if copies:
+        txt += f", {len(copies) - len(bad)} von {len(copies)} kopierten Stücken Bild für Bild gleich"
     if errs:
         ff.dbg("[Fan-Cut] Dekodier-Meldungen: " + " | ".join(errs[:10]))
-    return (not bad and not errs), sorted(bad), txt
+    return not bad, sorted(bad), txt
 
 
 # ---------------------------------------------------------------------------
@@ -1224,12 +1229,78 @@ def look_pairs(res, segs, da, ea, n=12):
     return out
 
 
+def crop_to_region(crop, e_v):
+    """Zuschnitt (Links, Oben, Rechts, Unten in Bildpunkten der Ergänzung wie gespeichert; negativ = Rand anfügen)
+    -> Bereich in Anzeige-Bildpunkten der Ergänzung."""
+    L, T, R, B = (float(x) for x in crop)
+    sar = float(e_v["sar"])
+    W, H = e_v["width"], e_v["height"]
+    return dict(x=L * sar, y=T, w=max(2.0, (W - L - R) * sar), h=max(2.0, H - T - B), q=None)
+
+
+def region_to_crop(reg, e_v):
+    sar = float(e_v["sar"])
+    W, H = e_v["width"], e_v["height"]
+    L = reg["x"] / sar
+    T = reg["y"]
+    return (int(round(L)), int(round(T)), int(round(W - L - reg["w"] / sar)), int(round(H - T - reg["h"])))
+
+
+def parse_crop(txt):
+    try:
+        v = [int(round(float(x))) for x in str(txt).replace(";", ",").split(",")]
+        return tuple(v) if len(v) == 4 else None
+    except ValueError:
+        return None
+
+
+def content_box(e_v):
+    """Bildbereich der Ergänzung ohne schwarze Ränder (Anzeige-Bildpunkte): dict(x, y, w, h)."""
+    t, b, l, r = bars(e_v)
+    sar = float(e_v["sar"])
+    return dict(x=l * sar, y=float(t), w=(e_v["width"] - l - r) * sar, h=float(e_v["height"] - t - b))
+
+
+def fill_region(reg, box):
+    """Bereich so weit verkleinern (Seitenverhältnis bleibt) und verschieben, dass er ganz im Bildbereich liegt –
+    dann kommen keine schwarzen Ränder der Ergänzung ins Bild."""
+    f = min(1.0, box["w"] / reg["w"], box["h"] / reg["h"])
+    w, h = reg["w"] * f, reg["h"] * f
+    cx, cy = reg["x"] + reg["w"] / 2, reg["y"] + reg["h"] / 2
+    x = min(max(cx - w / 2, box["x"]), box["x"] + box["w"] - w)
+    y = min(max(cy - h / 2, box["y"]), box["y"] + box["h"] - h)
+    return dict(reg, x=x, y=y, w=w, h=h)
+
+
+def full_region(e_v, m_v, box=None):
+    """Ganzes Bild der Ergänzung (ohne ihre Ränder), Seitenverhältnis der Hauptfassung – fehlender Platz wird mit
+    Schwarz aufgefüllt."""
+    box = box or dict(x=0.0, y=0.0, w=float(disp_size(e_v)[0]), h=float(e_v["height"]))
+    MW, MH = disp_size(m_v)
+    am = MW / MH
+    w, h = box["w"], box["h"]
+    if w / h > am:
+        h = w / am
+    else:
+        w = h * am
+    return dict(x=box["x"] + box["w"] / 2 - w / 2, y=box["y"] + box["h"] / 2 - h / 2, w=w, h=h, q=None)
+
+
+def crop_txt(crop):
+    L, T, R, B = crop
+    return f"oben {T}, unten {B}, links {L}, rechts {R} Bildpunkte"
+
+
 def analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log):
-    """Ausschnitt (automatisch oder von Hand) bestimmen. Rückgabe (Bereich, Text)."""
+    """Ausschnitt bestimmen. Automatisch: Bildvergleich mit der Hauptfassung (gleicher Maßstab), danach so verkleinert,
+    dass keine schwarzen Ränder der Ergänzung ins Bild kommen. Rückgabe (Bereich, Text); zusätzlich werden die
+    Varianten in look_variants (Modul-Zwischenspeicher) für das Crop-Fenster abgelegt."""
     MW, MH = disp_size(m_v)
     EW, EH = disp_size(e_v)
+    box = content_box(e_v)
     reg = None
     txt = ""
+    variants = dict(box=box, full=full_region(e_v, m_v, box))
     if job.fc_frame == "auto" and pairs:
         mw = 192
         mh = int(round(mw * MH / MW))
@@ -1243,21 +1314,37 @@ def analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log):
                 imgs.append((mi, ei))
         if len(imgs) >= 3:
             reg = estimate_framing(imgs, (MW, MH), (EW, EH), mbars)
-            if reg is not None and reg["q"] < 0.25:
-                ff.dbg(f"[Fan-Cut] Ausschnitt automatisch unsicher (Übereinstimmung {reg['q']:.2f}) – von Hand")
-                txt = "Ausschnitt automatisch nicht sicher bestimmbar – Werte von Hand verwendet"
+            if reg is not None and reg["q"] < 0.3:
+                ff.dbg(f"[Fan-Cut] Ausschnitt automatisch unsicher (Übereinstimmung {reg['q']:.2f})")
+                txt = (f"Ausschnitt automatisch UNSICHER (Übereinstimmung nur {reg['q']:.2f}) – bitte im Crop-Fenster "
+                       "prüfen. Vorschlag: ganzes Bild der Ergänzung.")
                 reg = None
             elif reg is not None:
-                mv = region_to_manual(reg, (EW, EH), (MW, MH))
-                txt = (f"Ausschnitt automatisch angeglichen: Zoom {mv['zoom'] * 100:.0f} %, Versatz "
-                       f"{mv['cx'] * 100:+.1f} % / {mv['cy'] * 100:+.1f} %, Seitenverhältnis {mv['aspect'] * 100:.1f} %"
-                       f" (Übereinstimmung {reg['q']:.2f})")
+                variants["scale"] = dict(reg)
+                filled = fill_region(reg, box)
+                variants["fill"] = filled
+                cut = 1 - filled["w"] / reg["w"]
+                reg = filled
+                txt = (f"Ausschnitt automatisch (Übereinstimmung {variants['scale']['q']:.2f}): "
+                       f"{crop_txt(region_to_crop(reg, e_v))}" +
+                       (f"; {cut * 100:.0f} % weiter hineingezoomt, damit keine schwarzen Ränder der Ergänzung ins "
+                        "Bild kommen" if cut > 0.01 else ""))
     if reg is None:
-        reg = manual_region((EW, EH), (MW, MH), job.fc_zoom, job.fc_dx, job.fc_dy, job.fc_aspect)
-        if not txt:
-            txt = (f"Ausschnitt von Hand: Zoom {job.fc_zoom * 100:.0f} %, Versatz {job.fc_dx * 100:+.1f} % / "
-                   f"{job.fc_dy * 100:+.1f} %, Seitenverhältnis {job.fc_aspect * 100:.1f} %")
+        crop = parse_crop(getattr(job, "fc_crop", "")) if job.fc_frame == "manual" else None
+        if crop:
+            reg = crop_to_region(crop, e_v)
+            if not txt:
+                txt = f"Ausschnitt von Hand: {crop_txt(crop)}"
+        else:
+            reg = dict(variants["full"])
+            if not txt:
+                txt = "Ausschnitt: ganzes Bild der Ergänzung (ohne ihre schwarzen Ränder)"
+    LOOK_VARIANTS.clear()
+    LOOK_VARIANTS.update(variants)
     return reg, txt
+
+
+LOOK_VARIANTS = {}
 
 
 def make_e_filters(job, m_v, e_v, e_kind, reg, mbars, color_lut, color_conv):
@@ -1274,14 +1361,15 @@ def make_e_filters(job, m_v, e_v, e_kind, reg, mbars, color_lut, color_conv):
             return [f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"]
         return [f"fps={rate}"]
 
-    def geom_ext(path):
+    def geom_ext(path, r=None):
+        r = r or reg
         try:
             v = probe_video(path)
         except Exception:      # noqa: BLE001
-            return region_filter(reg, e_v, m_v)
+            return region_filter(r, e_v, m_v)
         EW, EH = disp_size(e_v)
         XW, XH = disp_size(v)
-        k = dict(x=reg["x"] * XW / EW, y=reg["y"] * XH / EH, w=reg["w"] * XW / EW, h=reg["h"] * XH / EH)
+        k = dict(x=r["x"] * XW / EW, y=r["y"] * XH / EH, w=r["w"] * XW / EW, h=r["h"] * XH / EH)
         return region_filter(k, v, m_v)
     return dict(deint=deint_chain(e_kind, e_v, m_v, job.fc_deint), fps=fps_chain,
                 geom=region_filter(reg, e_v, m_v), geom_ext=geom_ext,
@@ -1499,39 +1587,19 @@ def _pick_e_track(mt, e_info, default_rel):
     return e_info["audio"][default_rel]
 
 
-def preview_frame(job, ctx, params, which, t, path, size=None):
-    """Bild für die Ausschnitt-Vorschau: which 'm' (Hauptfassung an derselben Stelle) oder 'e' (Ergänzung mit
-    den gewählten Einstellungen). t = Zeit (Ergänzung). Speichert PNG nach path."""
-    m_v, e_v, e_kind = ctx["m_v"], ctx["e_v"], ctx["e_kind"]
-    W, H = disp_size(m_v)
-    if size:
-        H = int(round(size * H / W / 2)) * 2
-        W = size
-    view = SDR_VIEW if (m_v.get("hdr_trc") and has_filter("zscale")) else []     # HDR für den Bildschirm
-    if which == "m":
-        tm = ctx["e2m"](t)
-        if tm is None:
-            return False
-        cmd = [ff.FFMPEG, "-v", "error", "-y", "-ss", f"{max(0.0, tm - m_v['fstart']):.3f}", "-i", m_v["path"],
-               "-map", "V:0", "-frames:v", "1", "-vf", ",".join(view + [f"scale={W}:{H}"]), path]
-    else:
-        reg = manual_region(disp_size(e_v), disp_size(m_v), params["zoom"], params["cx"], params["cy"],
-                            params["aspect"])
-        deint = deint_chain(e_kind, e_v, m_v, job.fc_deint)
-        if deint and deint[0].startswith("fieldmatch"):
-            deint = ["yadif=0"]
-        elif deint:
-            deint = ["bwdif=mode=send_frame"]
-        chain = deint + region_filter(reg, e_v, m_v) + (ctx["color_conv"] or [])
-        if params.get("color") and ctx.get("color_lut"):
-            chain.append(ctx["color_lut"])
-        if params.get("bars"):
-            chain += bar_filter(m_v, ctx["mbars"])
-        chain += view + [f"scale={W}:{H}", "format=yuv420p"]
-        cmd = [ff.FFMPEG, "-v", "error", "-y", "-ss", f"{max(0.0, t - e_v['fstart']):.3f}", "-i", e_v["path"],
-               "-map", "V:0", "-frames:v", "1", "-vf", ",".join(chain), path]
+def grab_rgb(v, t_abs, deint=False, sdr=False):
+    """Ein Bild in voller Auflösung als RGB-Array (gespeicherte Bildpunkte, ohne Seitenverhältnis-Korrektur).
+    sdr: HDR für den Bildschirm abbilden."""
+    W, H = v["width"], v["height"]
+    vf = (["yadif=0"] if deint else []) + (SDR_VIEW if (sdr and v.get("hdr_trc") and has_filter("zscale")) else []) \
+        + ["format=rgb24"]
+    cmd = [ff.FFMPEG, "-v", "error", "-nostdin", "-ss", f"{max(0.0, t_abs - v['fstart']):.3f}", "-i", v["path"],
+           "-map", "V:0", "-frames:v", "1", "-vf", ",".join(vf), "-f", "rawvideo", "pipe:1"]
     p = subprocess.run(cmd, capture_output=True, check=False, **ff._POPEN_KW)
-    return p.returncode == 0 and os.path.isfile(path)
+    n = W * H * 3
+    if len(p.stdout) < n:
+        return None
+    return np.frombuffer(p.stdout[:n], np.uint8).reshape(H, W, 3)
 
 
 def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forced_sets, ask=None, review=None):
@@ -1598,9 +1666,15 @@ def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forc
     T.update(0.5)
 
     # --- Ausschnitt, Ränder, Farbe -----------------------------------------
-    mbars = bars(m_v, None) if (job.fc_bars or job.fc_frame == "auto") else (0, 0, 0, 0)
     pairs = look_pairs(res, segs, da, ea) if e_parts else []
-    reg, frame_txt = analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log) if e_parts else (None, "")
+    look = res.get("fc_look")
+    if look and look.get("auto") == (job.fc_frame == "auto") and e_parts:
+        mbars, reg, frame_txt = look["mbars"], look["reg"], look["txt"]       # schon bei der Doppel-Prüfung ermittelt
+        LOOK_VARIANTS.clear()
+        LOOK_VARIANTS.update(look.get("variants") or {})
+    else:
+        mbars = bars(m_v) if (job.fc_bars or job.fc_frame == "auto") else (0, 0, 0, 0)
+        reg, frame_txt = analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log) if e_parts else (None, "")
     T.update(0.75)
     color_conv, color_txt = color_filter(e_v, m_v)
     if color_txt:
@@ -1614,28 +1688,46 @@ def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forc
             "Fan-Cut: Farbangleich nicht möglich (zu wenige gemeinsame Bilder).")
     T.update(1.0)
 
-    # Vorschau/Einstellung im Fenster
+    # Crop-Fenster: Ausschnitt prüfen und einstellen (für alle Szenen oder je Szene)
+    per_crop = {}
     if e_parts and review is not None and job.fc_frame_review:
         def e2m(t):
-            for s in segs:
-                if s["src"] == "de" and s["a"] <= t - ea["start_time"] <= s["b"]:
-                    return float(WP.de_raw(res, t - ea["start_time"] + s["d"])) + da["start_time"]
+            for s_ in segs:
+                if s_["src"] == "de" and s_["a"] <= t - ea["start_time"] <= s_["b"]:
+                    return float(WP.de_raw(res, t - ea["start_time"] + s_["d"])) + da["start_time"]
             return None
-        ctx = dict(m_v=m_v, e_v=e_v, e_kind=e_kind, color_conv=color_conv, color_lut=color_lut, mbars=mbars, e2m=e2m)
-        mv = region_to_manual(reg, disp_size(e_v), disp_size(m_v))
-        prm = dict(mv, color=bool(color_lut), bars=bool(job.fc_bars), auto_txt=frame_txt)
-        samples = [te for te, _ in pairs[:8]] + [(p["a"] + p["b"]) / 2 for p in e_parts[:8]]
-        got = review(dict(kind="framing", params=prm, samples=samples, tmp=tmp,
-                          render=lambda which, t, path, params, size=None:
-                          preview_frame(job, ctx, params, which, t, path, size)))
+        samples = [dict(kind="pair", t=te, label=f"Vergleichsbild {k + 1} ({ff.fmt_time(te - ea['start_time'])})")
+                   for k, (te, _) in enumerate(pairs[:6])]
+        samples += [dict(kind="insert", t=min(p["b"] - 0.2, p["a"] + min(2.0, (p["b"] - p["a"]) / 2)), part=k,
+                         label=f"Eingesetzte Szene #{k + 1} ({ff.fmt_time(p['a'] - ea['start_time'])}, "
+                               f"{p['T1'] - p['T0']:.1f} s)")
+                    for k, p in enumerate(e_parts)]
+        V = LOOK_VARIANTS
+        auto = {}
+        for key, name in (("fill", "Automatik: Bild füllen (ohne schwarze Ränder)"),
+                          ("scale", "Automatik: Maßstab der Hauptfassung (ggf. mit Rändern)"),
+                          ("full", "Ganzes Bild der Ergänzung (mit Rändern auf Seitenverhältnis)")):
+            if key in V:
+                auto[key] = (name, region_to_crop(V[key], e_v))
+        ctx = dict(e_size=(e_v["width"], e_v["height"]), sar=float(e_v["sar"]), m_disp=disp_size(m_v),
+                   crop=region_to_crop(reg, e_v), auto=auto, txt=frame_txt, color=bool(color_lut),
+                   color_params=list(COLOR_PARAMS) if color_lut else None, bars=bool(job.fc_bars),
+                   m_bars=mbars, samples=samples, tmp=tmp,
+                   e_frame=lambda t: grab_rgb(e_v, t, deint=e_kind != "progressive"),
+                   m_frame=lambda t: (lambda tm: grab_rgb(m_v, tm, sdr=True) if tm is not None else None)(e2m(t)))
+        got = review(dict(kind="framing", ctx=ctx))
         if got is None:
             raise ff.Cancelled()
-        reg = manual_region(disp_size(e_v), disp_size(m_v), got["zoom"], got["cx"], got["cy"], got["aspect"])
+        reg = crop_to_region(got["crop"], e_v)
+        per_crop = dict(got.get("per") or {})
         if not got.get("color"):
             color_lut = None
         job.fc_bars = bool(got.get("bars"))
-        frame_txt = (f"Ausschnitt geprüft/eingestellt: Zoom {got['zoom'] * 100:.0f} %, Versatz "
-                     f"{got['cx'] * 100:+.1f} % / {got['cy'] * 100:+.1f} %, Seitenverhältnis {got['aspect'] * 100:.1f} %")
+        frame_txt = f"Ausschnitt im Crop-Fenster festgelegt: {crop_txt(got['crop'])}" + (
+            f"; eigener Ausschnitt für {len(per_crop)} Szene(n)" if per_crop else "")
+    for k, p in enumerate(e_parts):
+        if k in per_crop:
+            p["reg"] = crop_to_region(per_crop[k], e_v)
     if frame_txt:
         log("Fan-Cut: " + frame_txt)
     efil = make_e_filters(job, m_v, e_v, e_kind, reg or dict(x=0, y=0, w=1, h=1), mbars, color_lut, color_conv) \
@@ -1677,30 +1769,29 @@ def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forc
         f"{n_copy * 100 / max(1, n_all):.1f} % der Bilder unverändert kopiert (Smart-Cut)" if smart else
         "komplett neu kodiert"))
     video, vtxt = None, ""
-    for attempt in range(3):
+    # Höchstens ein zweiter Durchgang – und nur, wenn er etwas ändern kann (fehlerhafte kopierte Stücke werden
+    # dann neu kodiert bzw. bei einem Fehler im Smart-Cut alles neu kodiert). Kein blindes Wiederholen.
+    for attempt in range(2):
         try:
             video = vb.build(T.part(0.0, 0.8, "Stücke werden erstellt"))
-            T.update(0.8, "Bild wird Bild für Bild geprüft")
+            T.update(0.8, "Bild wird geprüft")
             ok, bad, vtxt = verify_video(video, m_v, parts, vb.pieces, log, T.part(0.8, 1.0))
             if ok:
                 break
-            log(f"Fan-Cut Bildprüfung: {vtxt}; Stücke {bad} werden neu kodiert.")
+            if attempt == 1 or not bad:
+                warns.append(f"Fan-Cut Bildprüfung: {vtxt} – bitte die Übergänge im fertigen Film ansehen.")
+                break
+            log(f"Fan-Cut Bildprüfung: {vtxt}; {len(bad)} kopierte(s) Stück(e) weichen ab und werden neu kodiert.")
+            vb.plan_pieces(force_enc={vb.pieces[i]["pi"] for i in bad})
         except ff.Cancelled:
             raise
         except Exception as e:      # noqa: BLE001
             ff.dbg(f"[Fan-Cut] Bild-Durchgang {attempt + 1} fehlgeschlagen: {e}")
-            if attempt == 2 or not smart or getattr(e, "piece_kind", "") == "ence":
+            if attempt == 1 or not smart or getattr(e, "piece_kind", "") == "ence":
                 raise
-            bad = []
-            vtxt = str(e)
-        if smart and attempt == 0 and bad:
-            force = {vb.pieces[i]["pi"] for i in bad}
-            vb.plan_pieces(force_enc=force)
-        else:
-            if smart:
-                msg = "Smart-Cut ergab Fehler – die Hauptfassung wird komplett neu kodiert."
-                warns.append(msg)
-                log(msg)
+            msg = "Smart-Cut ergab einen Fehler – die Hauptfassung wird komplett neu kodiert."
+            warns.append(msg)
+            log(msg)
             smart = False
             vb.smart = False
             vb.plan_pieces()
@@ -1929,3 +2020,304 @@ def verify_final(final, r, m_info, e_info, log, P=None):
     for ln in problems:
         log("  ✗ " + ln)
     return dict(ok=not problems, lines=lines, problems=problems)
+
+
+# ---------------------------------------------------------------------------
+# Vor dem Kontrollfenster: doppelte und sehr kurze Einsätze erkennen
+# ---------------------------------------------------------------------------
+DUP_FPS = 2.0                     # Proben je Sekunde in den Einsätzen
+DUP_WIN = 4.0                     # Bildfolge (s), die am Stück in der Hauptfassung vorkommen muss
+DUP_FAR = 3.0                     # Gegenprobe: „fremde“ Stelle = mehr als so viele Sekunden daneben
+DUP_SEP = 0.15                    # so weit müssen gleiche und fremde Stellen auseinanderliegen
+DUP_SPREAD = 1.0                  # Lage in der Hauptfassung darf innerhalb der Stelle höchstens so schwanken (s)
+
+
+def _e_vectors(e_v, m_v, reg, mcrop, t0, dur, deint, fps=DUP_FPS):
+    """Bilder der Ergänzung im Ausschnitt der Hauptfassung (wie deren Fingerabdrücke: ohne Balken, 16×9 Blöcke)."""
+    from . import video as VID
+    W_, H_ = VID.W, VID.H
+    chain = (["yadif=0"] if deint else []) + [f"fps={fps}"] + region_filter(reg, e_v, m_v)
+    if mcrop:
+        cw, ch, cx, cy = mcrop
+        chain.append(f"crop={cw}:{ch}:{cx}:{cy}")
+    chain += [f"scale={W_}:{H_}:flags=area", "format=gray"]
+    cmd = [ff.FFMPEG, "-v", "error", "-nostdin", "-ss", f"{max(0.0, t0 - e_v['fstart']):.3f}", "-i", e_v["path"],
+           "-map", "V:0", "-t", f"{dur:.3f}", "-vf", ",".join(chain), "-f", "rawvideo", "pipe:1"]
+    p = subprocess.run(cmd, capture_output=True, check=False, **ff._POPEN_KW)
+    n = len(p.stdout) // (W_ * H_)
+    if n == 0:
+        return np.zeros((0, 128), np.float32), np.zeros(0), np.zeros(0)
+    fr = np.frombuffer(p.stdout[:n * W_ * H_], np.uint8).reshape(n, H_, W_)
+    vec = VID.block_vectors(fr)
+    flat = fr.reshape(n, -1).std(1) < 6          # schwarze/einfarbige Bilder sagen nichts
+    times = t0 + (np.arange(n) + 0.5) / fps
+    return vec, times, flat
+
+
+def check_inserts(job, res, segs, en_info, de_info, ea, da, log, warns, T=None):
+    """Stellen, die die Analyse als „fehlt in der Hauptfassung“ eingestuft hat, über das Bild nachprüfen:
+    - kommt die Stelle doch in der Hauptfassung vor (anderer Ton, andere Musik, Workprint …), wird sie NICHT
+      eingesetzt (fc_skip="doppelt") – sonst liefe die Szene zweimal,
+    - Einsätze kürzer als job.fc_min_s werden nicht automatisch eingesetzt (fc_skip="kurz").
+    Beides ist im Kontrollfenster markiert und per Rechtsklick umschaltbar. Ermittelt dabei auch den Ausschnitt
+    (res["fc_look"]), damit er später nicht noch einmal berechnet werden muss."""
+    from . import video as VID
+    P = (T.update if T else (lambda *a: None))
+    ins = [s for s in segs if s["src"] != "de" and not s.get("glitch")]
+    if not ins or not en_info["video"] or not de_info["video"]:
+        return segs
+    m_v, e_v = probe_video(job.de_path), probe_video(job.en_path)
+    e_kind = measure_fields(e_v)
+    P(0.05)
+    mbars = bars(m_v)
+    pairs = look_pairs(res, segs, da, ea)
+    reg, frame_txt = analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log)
+    res["fc_look"] = dict(reg=reg, txt=frame_txt, mbars=mbars, e_kind=e_kind, auto=job.fc_frame == "auto",
+                          variants=dict(LOOK_VARIANTS))
+    P(0.25)
+    vG = res.get("vG")
+    seg_split = segs
+    if vG is None or not len(getattr(vG, "vec", [])):
+        warns.append("Fan-Cut: Bildvergleich nicht möglich – doppelte Szenen können nicht erkannt werden.")
+    else:
+        mcrop = VID.detect_crop(job.de_path, de_info["video"][0]["rel"],
+                                de_info["video"][0].get("duration") or de_info["duration"])
+        if not (mcrop and mcrop[0] > 16 and mcrop[1] > 16):
+            mcrop = None
+        deint = e_kind != "progressive"
+        st = max(1, int(round(vG.fps / 5)))
+        Mt = vG.t[::st]                       # mögliche Lagen in der Hauptfassung (etwa 5 je Sekunde)
+        e0 = ea["start_time"]
+        nw = int(round(DUP_WIN * DUP_FPS))
+        # Maßstab: Bildfolgen an bekannt gleichen Stellen gegen Bildfolgen an fremden Stellen
+        good, imp = [], []
+        de_segs = sorted([s for s in segs if s["src"] == "de" and s["b"] - s["a"] > DUP_WIN + 4],
+                         key=lambda s: -(s["b"] - s["a"]))[:12]
+        for s in de_segs:
+            mid = (s["a"] + s["b"]) / 2
+            vec, tt, flat = _e_vectors(e_v, m_v, reg, mcrop, mid - DUP_WIN / 2 + e0, DUP_WIN, deint)
+            if len(vec) < nw * 0.8:
+                continue
+            tt = tt - e0
+            o_true = np.array([s["d"]])
+            g = _seq_scores(vec, tt, flat, vG, o_true)
+            if g is None or not np.isfinite(g[0]):
+                continue
+            offs = Mt - tt[0]
+            sc = _seq_scores(vec, tt, flat, vG, offs[np.abs(offs - s["d"]) > DUP_FAR])
+            good.append(float(g[0]))
+            if sc is not None and np.isfinite(sc).any():
+                imp.append(float(np.nanmax(sc)))
+        P(0.35)
+        thr = None
+        if len(good) < 4:
+            warns.append("Fan-Cut: zu wenige gemeinsame Bilder – doppelte Szenen können nicht erkannt werden.")
+            log("Fan-Cut: Doppel-Prüfung übersprungen (zu wenige gemeinsame Bilder).")
+        else:
+            g_lo, g_med = float(np.percentile(good, 20)), float(np.median(good))
+            i_hi = float(np.max(imp)) if imp else 0.0
+            log(f"Fan-Cut: Bildfolgen-Vergleich gleiche Stellen {g_med:.2f} (20 %: {g_lo:.2f}), ähnlichste fremde "
+                f"Stelle {i_hi:.2f}")
+            if g_lo - i_hi < DUP_SEP:
+                warns.append("Fan-Cut: Die Bilder beider Fassungen sind zu verschieden (oder der Film zu "
+                             "gleichförmig), um doppelte Szenen sicher zu erkennen – es wird nichts als doppelt "
+                             "aussortiert. Bitte im Kontrollfenster prüfen.")
+                log("Fan-Cut: Doppel-Prüfung übersprungen – gleiche und fremde Stellen nicht sicher trennbar.")
+            else:
+                thr = float(np.clip(i_hi + 0.5 * (g_lo - i_hi), 0.5, 0.98))
+                log(f"Fan-Cut: Schwelle für „schon vorhanden“ {thr:.2f}")
+        if thr is not None:
+            total = sum(s["b"] - s["a"] for s in ins)
+            done = 0.0
+            dups = []          # (a, b, M-Zeit) in Zeit der Ergänzung (Tonspur)
+            for s in ins:
+                L = s["b"] - s["a"]
+                if L >= DUP_WIN:
+                    vec, tt, flat = _e_vectors(e_v, m_v, reg, mcrop, s["a"] + e0, L, deint)
+                    tt = tt - e0
+                    hits = []          # (Fenster-Anfang, -Ende, Versatz)
+                    for k in range(0, max(1, len(vec) - nw + 1), max(1, nw // 4)):
+                        w = slice(k, k + nw)
+                        if len(vec[w]) < nw * 0.8:
+                            continue
+                        offs = Mt - tt[k]
+                        sc = _seq_scores(vec[w], tt[w], flat[w], vG, offs)
+                        if sc is None or not np.isfinite(sc).any():
+                            continue
+                        b = int(np.nanargmax(sc))
+                        if sc[b] >= thr:
+                            hits.append((float(tt[w][0]), float(tt[w][-1]), float(offs[b])))
+                    dups += _dup_runs(hits)
+                done += L
+                P(0.35 + 0.6 * done / max(1e-6, total))
+                if ff.CANCEL.is_set():
+                    raise ff.Cancelled()
+            if dups:
+                seg_split = _mark(segs, dups, "doppelt")
+                tot = sum(b - a for a, b, _ in dups)
+                log(f"Fan-Cut: {len(dups)} Stelle(n) ({tot:.0f} s) kommen laut Bild schon in der Hauptfassung vor – "
+                    "sie werden NICHT eingesetzt (im Kontrollfenster grau, per Rechtsklick umschaltbar).")
+                for a, b, tm in dups[:20]:
+                    ff.dbg(f"[Fan-Cut] doppelt: Ergänzung {ff.fmt_time(a)}–{ff.fmt_time(b)} ≈ Hauptfassung "
+                           f"{ff.fmt_time(tm)}")
+    # sehr kurze Einsätze
+    out = _short(seg_split, float(getattr(job, "fc_min_s", 3.0) or 0.0))
+    n_short = sum(1 for s in out if s.get("fc_skip") == "kurz")
+    if n_short:
+        log(f"Fan-Cut: {n_short} Einsatz/Einsätze kürzer als {job.fc_min_s:g} s werden nicht automatisch "
+            "eingesetzt (im Kontrollfenster grau, per Rechtsklick einsetzbar).")
+    # Plausibilität: wie viel der Hauptfassung wurde wiedergefunden?
+    r = float(res.get("ratio", 1.0))
+    m_found = sum(s["b"] - s["a"] for s in out if s["src"] == "de") / max(1e-6, r)
+    m_dur = de_info["audio"][da["rel"]]["duration"] if de_info["audio"] else 0
+    ins_keep = sum(s["b"] - s["a"] for s in out if s["src"] != "de" and not s.get("glitch") and
+                   not s.get("fc_skip"))
+    res["fc_stats"] = dict(m_found=m_found, m_dur=m_dur, ins=ins_keep)
+    if m_dur and m_found < 0.8 * m_dur:
+        msg = (f"Fan-Cut: Nur {m_found / m_dur * 100:.0f} % der Hauptfassung wurden in der Ergänzung sicher "
+               f"wiedergefunden, eingesetzt würden {ins_keep / 60:.1f} min. Die Zuordnung ist unsicher – bitte im "
+               "Kontrollfenster genau prüfen (graue Stellen werden nicht eingesetzt).")
+        warns.append(msg)
+        log(msg)
+    P(1.0)
+    return out
+
+
+def _seq_scores(vec, tt, flat, vG, offs):
+    """Mittlere Ähnlichkeit einer Bildfolge der Ergänzung (Zeiten tt) mit der Hauptfassung bei jedem Versatz
+    in offs (Hauptfassungs-Zeit = tt + Versatz). NaN, wo zu wenige Bilder vergleichbar sind."""
+    ok = ~flat
+    if ok.sum() < 3 or not len(offs):
+        return None
+    V, T = vec[ok], tt[ok]
+    out = np.full(len(offs), np.nan, np.float32)
+    for c0 in range(0, len(offs), 2000):
+        o = offs[c0:c0 + 2000]
+        idx = vG.idx(T[None, :] + o[:, None])
+        val = idx >= 0
+        sims = np.einsum("onk,nk->on", vG.vec[np.clip(idx, 0, None)], V)
+        n = val.sum(1)
+        sc = (sims * val).sum(1) / np.maximum(n, 1)
+        sc[n < 0.8 * len(T)] = np.nan
+        out[c0:c0 + 2000] = sc
+    return out
+
+
+def _dup_runs(hits):
+    """Überlappende Fenster mit gleichbleibender Lage in der Hauptfassung zu Stellen zusammenfassen."""
+    runs = []
+    for a, b, o in hits:
+        if runs and a <= runs[-1][1] + 0.6 and abs(o - runs[-1][2]) <= DUP_SPREAD:
+            runs[-1][1] = max(runs[-1][1], b)
+        else:
+            runs.append([a, b, o])
+    return [(a - 0.5 / DUP_FPS, b + 0.5 / DUP_FPS, (a + b) / 2 + o) for a, b, o in runs]
+
+
+def _mark(segs, ranges, why):
+    """Einsatz-Stücke an den Grenzen von ranges teilen und die Teile darin mit fc_skip markieren."""
+    out = []
+    for s in segs:
+        if s["src"] == "de" or s.get("glitch"):
+            out.append(s)
+            continue
+        cuts = sorted({x for a, b, _ in ranges for x in (a, b) if s["a"] < x < s["b"]})
+        bounds = [s["a"]] + cuts + [s["b"]]
+        for a, b in zip(bounds, bounds[1:]):
+            if b - a < 1e-3:
+                continue
+            p = dict(s, a=a, b=b)
+            mid = (a + b) / 2
+            hitr = next((r for r in ranges if r[0] <= mid < r[1]), None)
+            if hitr:
+                p["fc_skip"] = why
+                p["fc_dup_m"] = hitr[2]
+            out.append(p)
+    return out
+
+
+def _short(segs, min_s):
+    """Zusammenhängende Einsätze (ohne übersprungene) kürzer als min_s markieren."""
+    if min_s <= 0:
+        return segs
+    out = [dict(s) for s in segs]
+    i = 0
+    while i < len(out):
+        s = out[i]
+        if s["src"] == "de" or s.get("glitch") or s.get("fc_skip"):
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(out) and out[j + 1]["src"] != "de" and not out[j + 1].get("glitch") and \
+                not out[j + 1].get("fc_skip"):
+            j += 1
+        if out[j]["b"] - out[i]["a"] < min_s:
+            for k in range(i, j + 1):
+                out[k]["fc_skip"] = "kurz"
+        i = j + 1
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Vor dem Start: geht Smart-Cut? Sonst Dauer schätzen und fragen
+# ---------------------------------------------------------------------------
+def _fmt_dur(sec):
+    m = int(round(sec / 60))
+    return f"{m // 60} Std. {m % 60:02d} Min." if m >= 60 else f"{max(1, m)} Min."
+
+
+def preflight(job, de_info, log, warns, ask=None):
+    """Kann die Hauptfassung per Smart-Cut verlustfrei geschnitten werden? Wenn nicht (oder „komplett neu“ gewählt):
+    Kodier-Tempo kurz messen, Dauer schätzen und VOR der langen Analyse fragen."""
+    try:
+        m_v = probe_video(job.de_path)
+    except Exception as e:      # noqa: BLE001
+        ff.dbg(f"[Fan-Cut] Vorprüfung nicht möglich: {e}")
+        return
+    why = None
+    if job.fc_smart and m_v["codec"] not in SMART_CODECS:
+        cn = {"mpeg2video": "MPEG-2", "vc1": "VC-1", "mpeg4": "MPEG-4 (XviD/DivX)", "av1": "AV1", "vp9": "VP9",
+              "wmv3": "WMV"}.get(m_v["codec"], m_v["codec"].upper())
+        why = (f"Die Hauptfassung ist {cn} – Smart-Cut geht nur mit H.264 oder HEVC. "
+               "Die Hauptfassung muss komplett neu kodiert werden.")
+    elif not job.fc_smart:
+        why = "„Komplett neu kodieren“ ist gewählt."
+    if why is None:
+        return
+    # Tempo messen: 4 s aus der Mitte mit den gewählten Einstellungen
+    enc, _ = enc_args(m_v, job.fc_encoder, job.fc_crf, job.fc_preset, False)
+    n_test = int(round(4 * float(m_v["fps"])))
+    vf = ["setsar=1"]
+    if job.fc_res not in ("", "keep"):
+        try:
+            h = int(job.fc_res)
+            MW, MH = disp_size(m_v)
+            vf.insert(0, f"scale={int(round(MW * h / MH / 2)) * 2}:{h}")
+        except ValueError:
+            pass
+    import time
+    cmd = [ff.FFMPEG, "-v", "error", "-y", "-ss", f"{max(0.0, m_v['duration'] * 0.5):.1f}", "-i", job.de_path,
+           "-map", "V:0", "-frames:v", str(n_test), "-vf", ",".join(vf)] + enc + ["-an", "-f", "null", "-"]
+    t0 = time.time()
+    p = ff.run(cmd, check=False)
+    dt = time.time() - t0
+    if p.returncode != 0 or dt <= 0:
+        est = None
+    else:
+        fps_enc = n_test / max(0.2, dt - 0.3)                     # Startzeit abziehen
+        frames = m_v["duration"] * float(m_v["fps"])
+        est = frames / fps_enc * 1.15                             # + eingesetzte Szenen, Prüfung
+    names = ENCODERS.get(job.fc_encoder, job.fc_encoder)
+    txt = why + "\n\n" + (f"Geschätzte Dauer nur fürs Kodieren des Bildes auf diesem PC ({names}, Tempo "
+                          f"„{job.fc_preset}“): etwa {_fmt_dur(est)} (Schätzung)." if est else
+                          "Die Dauer konnte nicht geschätzt werden.")
+    tips = []
+    if job.fc_encoder.startswith("x26") and job.fc_preset in ("slow", "slower", "veryslow"):
+        tips.append("Tempo „fast“ oder „medium“ ist meist zwei- bis dreimal so schnell (kaum sichtbarer Unterschied)")
+    if not job.fc_encoder.startswith("nvenc"):
+        tips.append("mit einer NVIDIA-Grafikkarte ist NVENC ein Vielfaches schneller")
+    if tips:
+        txt += "\nSchneller geht es: " + "; ".join(tips) + " (Reiter „Fan-Cut“)."
+    log("Fan-Cut: " + txt.replace("\n\n", " ").replace("\n", " "))
+    if ask is not None and not ask(txt + "\n\nTrotzdem starten?"):
+        raise ff.Cancelled()

@@ -90,14 +90,12 @@ class Job:
     fc_deint: str = "auto"        # Ergänzung: auto | bwdif | ivtc | off
     fc_fpsconv: str = "drop"      # drop | interp
     fc_frame: str = "auto"        # Ausschnitt: auto | manual
-    fc_zoom: float = 1.0
-    fc_dx: float = 0.0
-    fc_dy: float = 0.0
-    fc_aspect: float = 1.0
+    fc_crop: str = ""             # Zuschnitt von Hand: "links,oben,rechts,unten" (Bildpunkte der Ergänzung)
     fc_frame_review: bool = True  # Ausschnitt vor dem Schreiben im Fenster prüfen
     fc_color: bool = True         # Farbe automatisch angleichen
     fc_bars: bool = True          # Balken der Hauptfassung auch über eingesetzte Szenen
     fc_external: bool = False     # Szenen extern bearbeiten (z. B. VHS-Upscaler)
+    fc_min_s: float = 3.0         # kürzere Einsätze nicht automatisch einsetzen (0 = alle)
 
     def label(self):
         name = out_stem(self)
@@ -218,6 +216,7 @@ STEP_NAMES = {
     "warp": "Tempo-Schwankung ausgleichen",
     "prec": "Jedes Stück nachmessen (maximale Genauigkeit)",
     "fcprep": "Fan-Cut: Bild prüfen, Ausschnitt und Farbe",
+    "fcdup": "Fan-Cut: eingesetzte Szenen übers Bild nachprüfen",
     "fcext": "Fan-Cut: externe Bearbeitung",
     "fcvideo": "Fan-Cut: Bild zusammensetzen und prüfen",
     "fcaudio": "Fan-Cut: Tonspuren zusammensetzen",
@@ -225,7 +224,7 @@ STEP_NAMES = {
 }
 STEP_WEIGHTS = {"check": 6, "verify": 6, "vid": 14, "review": 3, "probe": 1, "en": 8, "de": 10, "offs": 10, "fine": 8, "errs": 5, "speech": 8, "subs": 12,
                 "build": 38, "mux": 5, "parts": 4, "tempo": 6, "warp": 12, "prec": 3,
-                "fcprep": 4, "fcext": 2, "fcvideo": 30, "fcaudio": 14, "fcmux": 3}
+                "fcprep": 4, "fcdup": 5, "fcext": 2, "fcvideo": 30, "fcaudio": 14, "fcmux": 3}
 
 
 class Tracker:
@@ -413,7 +412,7 @@ def _analyze(job, ea, da, log, T, forced_ratio=None):
         good0 = sum(1 for c in chunks if c[1] is not None and c[2] >= A.THR)
         valid0 = sum(1 for c in chunks if c[1] is not None or c[2] > 0) or 1
         force = bool(getattr(job, "_force_tempo", False))
-        want, why = TC.gate(chunks, good0 / valid0, mx, force)
+        want, why = TC.gate(chunks, good0 / valid0, mx, force, fan=bool(job.fancut))
         if want:
             T.begin("tempo", "Tempo-Verlauf wird verfolgt")
             ff.dbg(f"[Tempo] Prüfung auf schwankendes Tempo ({why})")
@@ -2950,7 +2949,16 @@ def _frame_info(job, ea, da, en_info, de_info, res):
 # ---------------------------------------------------------------------------
 PROJECT_VERSION = 1
 SEG_KEYS = ("src", "a", "b", "d", "key", "gain", "xf", "glitch", "bridge", "reorder", "keep_short", "err", "soft_in",
-            "run", "pid", "bid", "moved_in", "moved_out", "vmatch", "video_bad", "check", "level_jump")
+            "run", "pid", "bid", "moved_in", "moved_out", "vmatch", "video_bad", "check", "level_jump", "fc_skip",
+            "fc_dup_m", "manual", "gain_manual", "orig_d", "flag")
+
+
+class JobPaused(ff.Cancelled):
+    """Kontrollfenster: „Speichern und später weitermachen“ – Projekt mit dem Bearbeitungsstand ist gespeichert."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.path = path
 
 
 def _fileinfo(path):
@@ -3042,6 +3050,23 @@ def fix_edited(segs, res, job):
         lim = min(out[i - 1]["b"] - out[i - 1]["a"], out[i]["b"] - out[i]["a"])
         out[i]["xf"] = max(0.0, min(out[i]["xf"], lim * 0.9))
     return out
+
+
+def merge_trivial(segs, tol):
+    """Übergänge ohne hörbaren Unterschied entfernen: gleiche Quelle, gleicher Versatz (bis tol s), gleiche
+    Lautstärke, keine Prüfstelle – sonst blieben „Übergänge, an denen nichts passiert“."""
+    out, n = [], 0
+    for s_ in segs:
+        p = out[-1] if out else None
+        if p is not None and p["src"] == s_["src"] and not p.get("glitch") and not s_.get("glitch") \
+                and p.get("check") is None and s_.get("check") is None and p.get("fc_skip") == s_.get("fc_skip") \
+                and abs(p.get("gain", 0.0) - s_.get("gain", 0.0)) < 0.05 and bool(p.get("reorder")) == \
+                bool(s_.get("reorder")) and (s_["src"] != "de" or abs(p["d"] - s_["d"]) <= tol):
+            p["b"] = s_["b"]
+            n += 1
+            continue
+        out.append(dict(s_))
+    return out, n
 
 
 def _to_samples(segs, SR):
@@ -3201,7 +3226,8 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     want_parts = job.parts_mode != "none" or job.fanedit
     if fan:
         tail = ["fcprep", "fcvideo", "fcaudio", "fcmux", "verify"]
-        keys = (["probe"] if from_project else ["probe", "en", "de", "vid", "offs", "fine", "errs", "check"]) + \
+        keys = (["probe"] if from_project else ["probe", "en", "de", "vid", "offs", "fine", "errs", "check",
+                                                 "fcdup"]) + \
             (["subs"] if want_subs else []) + (["review"] if want_review else []) + tail
     elif from_project:
         keys = ["probe"] + (["subs"] if want_subs else []) + (["review"] if want_review else []) + \
@@ -3226,7 +3252,26 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     if job.en_track >= len(en_info["audio"]) or job.de_track >= len(de_info["audio"]):
         raise RuntimeError("Gewählte Tonspur existiert nicht.")
     ea = en_info["audio"][job.en_track]
+    if fan and not from_project:
+        # Fan-Cut: Szenen mit der Spur der Hauptfassung suchen, die dieselbe Sprache hat wie die Ergänzung (gleicher
+        # Dialog = viel sicherer). Der Schnitt gilt danach für alle Spuren der Hauptfassung (eine Zeitachse).
+        from .fancut import _lang_match
+        same = [a for a in de_info["audio"] if _lang_match(a["lang"], ea["lang"])]
+        cur = de_info["audio"][job.de_track]
+        if same and not _lang_match(cur["lang"], ea["lang"]):
+            same.sort(key=lambda a: (-a["channels"], a["rel"]))
+            job.de_track = same[0]["rel"]
+            log(f"Fan-Cut: Szenensuche mit Tonspur {job.de_track + 1} der Hauptfassung ({ea['lang']}, gleiche "
+                f"Sprache wie die Ergänzung). Der Schnitt gilt danach für alle Tonspuren.")
+        elif not same:
+            log(f"Fan-Cut: Die Hauptfassung hat keine Tonspur in der Sprache der Ergänzung ({ea['lang']}) – die "
+                "Szenen werden über Musik und Geräusche gesucht (unsicherer).")
+            warns.append("Fan-Cut: keine Tonspur gleicher Sprache in der Hauptfassung – Zuordnung über Musik/Geräusche, "
+                         "bitte im Kontrollfenster besonders genau prüfen.")
     da = de_info["audio"][job.de_track]
+    if fan and not from_project:
+        from .fancut import preflight
+        preflight(job, de_info, log, warns, ask)
     extra = [de_info["audio"][x] for x in job.extra_tracks
              if 0 <= x < len(de_info["audio"]) and x != job.de_track]
     if job.ts_gapfill:
@@ -3330,11 +3375,19 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         segs, dyn = build_segments(job, res, SR, log)
         if job.max_precision:
             _precision_pass(job, res, segs, SR, log, T)
+        segs, n_m = merge_trivial(segs, 0.00005 if job.max_precision else 0.00025)
+        if n_m:
+            _to_samples(segs, SR)
+            ff.dbg(f"[Schnittliste] {n_m} Übergang/Übergänge ohne Unterschied zusammengefasst")
+        if fan:
+            from . import fancut as FC
+            T.begin("fcdup", "Doppelte und sehr kurze Einsätze werden gesucht")
+            segs = FC.check_inserts(job, res, segs, en_info, de_info, ea, da, log, warns, T)
     else:                     # Projekt: gespeicherte Schnittliste unverändert übernehmen
         dyn = []
 
     def ins_list():
-        return [s_ for s_ in segs if s_["src"] == "en" and not s_.get("glitch")]
+        return [s_ for s_ in segs if s_["src"] == "en" and not s_.get("glitch") and not s_.get("fc_skip")]
 
     # --- Plausibilität ------------------------------------------------------
     share = sum(s_["b"] - s_["a"] for s_ in ins_list()) / max(1.0, res["E_dur"])
@@ -3347,7 +3400,7 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
                  ". Bitte die markierten Stellen besonders genau prüfen.")
         warns.append(msg_d)
         log("Achtung: " + msg_d)
-    if share > 0.2 or mf < 0.5:
+    if (share > 0.2 or mf < 0.5) and not fan:     # Fan-Cut: viele Einsätze sind dort gewollt (eigene Prüfung)
         res["plaus"] = True
         msg = (f"Auffällig: {share * 100:.0f} % der neuen Spur wären Ton der Referenz ({RN(job)}), "
                f"nur {mf * 100:.0f} % der Abschnitte wurden in der anzupassenden Spur gefunden.\n"
@@ -3393,6 +3446,15 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
                              if fan and de_info["video"] else None))
         if edited is None:
             raise ff.Cancelled()
+        if isinstance(edited, dict) and edited.get("pause"):
+            # Bearbeitungsstand speichern und den Auftrag hier beenden – später per „Projekt laden“ weitermachen
+            segs_p = fix_edited(edited["segs"], res, job)
+            pj = job.project_file if from_project and job.project_file else \
+                os.path.join(job.out_dir, f"{stem}.dubsync.json")
+            save_project(pj, job, res, segs_p, warns)
+            log(f"Bearbeitungsstand gespeichert: {pj} – später über „Datei → Projekt laden“ weitermachen.")
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise JobPaused(pj)
         dyn = state["dyn"]
         try:                                  # Lern-Daten (nur lokal): Vorschlag gegen Ergebnis, nur Zahlen
             LR.save_record(LR.build_record(job, res, segs, edited, res.get("checks")))

@@ -492,8 +492,8 @@ class App(tk.Tk):
             return
         files = []
         if j:
-            from .pipeline import safe_name, default_name
-            stem = safe_name(j.out_name) or default_name(j.en_path, j.adj_lang, j.de_path)
+            from .pipeline import out_stem
+            stem = out_stem(j)
             for suf in ("_Debug.log", "_Bericht.html", ".dubsync.json"):
                 files.append(os.path.join(j.out_dir, stem + suf))
         try:
@@ -864,14 +864,15 @@ class App(tk.Tk):
         self.fc_deint = tk.StringVar(value=FC.DEINT["auto"])
         self.fc_fpsconv = tk.StringVar(value=FC.FPSCONV["drop"])
         self.fc_frame = tk.StringVar(value="auto")
-        self.fc_zoom = tk.DoubleVar(value=100.0)
-        self.fc_dx = tk.DoubleVar(value=0.0)
-        self.fc_dy = tk.DoubleVar(value=0.0)
-        self.fc_aspect = tk.DoubleVar(value=100.0)
+        self.fc_cl = tk.IntVar(value=0)
+        self.fc_ct = tk.IntVar(value=0)
+        self.fc_cr = tk.IntVar(value=0)
+        self.fc_cb = tk.IntVar(value=0)
         self.fc_frame_review = tk.BooleanVar(value=True)
         self.fc_color = tk.BooleanVar(value=True)
         self.fc_bars = tk.BooleanVar(value=True)
         self.fc_external = tk.BooleanVar(value=False)
+        self.fc_min_s = tk.DoubleVar(value=3.0)
         f.columnconfigure(1, weight=1)
         self.fc_hint = ttk.Label(f, text="", style="Hint.TLabel", wraplength=900, justify="left")
         self.fc_hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
@@ -915,23 +916,27 @@ class App(tk.Tk):
         ttk.Label(af, text="Ausschnitt:").pack(side="left")
         ttk.Radiobutton(af, text="automatisch angleichen", value="auto", variable=self.fc_frame) \
             .pack(side="left", padx=(6, 0))
-        ttk.Radiobutton(af, text="von Hand (Werte unten)", value="manual", variable=self.fc_frame) \
+        ttk.Radiobutton(af, text="von Hand (Zuschnitt unten)", value="manual", variable=self.fc_frame) \
             .pack(side="left", padx=(12, 0))
         af = ttk.Frame(lf)
         af.grid(row=7, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Label(af, text="Ausschnitt von Hand:").pack(side="left")
-        for txt, var, lo, hi, inc in (("Zoom %", self.fc_zoom, 50, 400, 1), ("Versatz waagr. %", self.fc_dx, -50, 50,
-                                                                              0.5),
-                                      ("Versatz senkr. %", self.fc_dy, -50, 50, 0.5),
-                                      ("Seitenverhältnis %", self.fc_aspect, 50, 200, 0.5)):
+        ttk.Label(af, text="Zuschnitt der Ergänzung (Bildpunkte):").pack(side="left")
+        for txt, var in (("Oben", self.fc_ct), ("Unten", self.fc_cb), ("Links", self.fc_cl), ("Rechts", self.fc_cr)):
             ttk.Label(af, text=txt).pack(side="left", padx=(8, 2))
-            ttk.Spinbox(af, from_=lo, to=hi, increment=inc, textvariable=var, width=6).pack(side="left")
-        ttk.Checkbutton(lf, text="Ausschnitt vor dem Schreiben in einer Vorschau prüfen und einstellen",
+            ttk.Spinbox(af, from_=-2000, to=4000, increment=1, textvariable=var, width=6).pack(side="left")
+        ttk.Checkbutton(lf, text="Ausschnitt vor dem Schreiben im Crop-Fenster prüfen und einstellen (empfohlen)",
                         variable=self.fc_frame_review).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Checkbutton(lf, text="Farbe und Helligkeit automatisch an die Hauptfassung angleichen",
                         variable=self.fc_color).grid(row=3, column=0, columnspan=4, sticky="w")
         ttk.Checkbutton(lf, text="Schwarze Balken der Hauptfassung auch über die eingesetzten Szenen legen",
                         variable=self.fc_bars).grid(row=4, column=0, columnspan=4, sticky="w")
+        mf2 = ttk.Frame(lf)
+        mf2.grid(row=9, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(mf2, text="Einsätze kürzer als").pack(side="left")
+        ttk.Spinbox(mf2, from_=0, to=60, increment=0.5, textvariable=self.fc_min_s, width=5).pack(side="left", padx=4)
+        ttk.Label(mf2, text="s nicht automatisch einsetzen (0 = alle; im Kontrollfenster per Rechtsklick "
+                  "einsetzbar). Stellen, die laut Bild schon in der Hauptfassung vorkommen, werden nie doppelt "
+                  "eingesetzt.", style="Hint.TLabel", wraplength=700, justify="left").pack(side="left")
         ttk.Checkbutton(lf, text="Eingesetzte Szenen extern bearbeiten (z. B. mit dem VHS-Upscaler): DubSync speichert "
                         "sie, wartet und übernimmt die bearbeiteten Dateien", variable=self.fc_external) \
             .grid(row=5, column=0, columnspan=4, sticky="w")
@@ -950,6 +955,8 @@ class App(tk.Tk):
         else:
             self.lbl_en.config(text="Referenz-Fassung\n(bestimmt Länge und Bild):")
             self.lbl_de.config(text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):")
+        if hasattr(self, "_auto_name"):
+            self._refresh_auto_name()
         if hasattr(self, "fc_hint"):
             self.fc_hint.config(text=(
                 "Fan-Cut ist eingeschaltet: Die Hauptfassung bleibt komplett erhalten (Bild, alle Tonspuren, "
@@ -1272,8 +1279,13 @@ class App(tk.Tk):
         nur solange der Nutzer den Namen nicht selbst geändert hat."""
         from .pipeline import default_name
         en = self.en_path.get().strip()
-        if en and (not self.out_name.get() or self.out_name.get() == self._auto_name):
-            self._auto_name = default_name(en, self._code(self.adj_lang), self.de_path.get().strip())
+        de = self.de_path.get().strip()
+        fan = getattr(self, "mode", None) is not None and self.mode.get() == "fancut"
+        if fan and not de:
+            return
+        if (en or fan) and (not self.out_name.get() or self.out_name.get() == self._auto_name):
+            self._auto_name = (os.path.splitext(os.path.basename(de))[0] + ".FanCut" if fan else
+                               default_name(en, self._code(self.adj_lang), de))
             self.out_name.set(self._auto_name)
 
     def _name_search(self):
@@ -1565,10 +1577,11 @@ class App(tk.Tk):
                     fc_res=res if res.isdigit() else "keep", fc_full_deint=self.fc_full_deint.get(),
                     fc_deint=next((k for k, v in FC.DEINT.items() if v == self.fc_deint.get()), "auto"),
                     fc_fpsconv=next((k for k, v in FC.FPSCONV.items() if v == self.fc_fpsconv.get()), "drop"),
-                    fc_frame=self.fc_frame.get(), fc_zoom=num(self.fc_zoom, 100.0) / 100,
-                    fc_dx=num(self.fc_dx, 0.0) / 100, fc_dy=num(self.fc_dy, 0.0) / 100,
-                    fc_aspect=num(self.fc_aspect, 100.0) / 100, fc_frame_review=self.fc_frame_review.get(),
-                    fc_color=self.fc_color.get(), fc_bars=self.fc_bars.get(), fc_external=self.fc_external.get())
+                    fc_frame=self.fc_frame.get(),
+                    fc_crop=",".join(str(int(num(v, 0))) for v in (self.fc_cl, self.fc_ct, self.fc_cr, self.fc_cb)),
+                    fc_frame_review=self.fc_frame_review.get(),
+                    fc_color=self.fc_color.get(), fc_bars=self.fc_bars.get(), fc_external=self.fc_external.get(),
+                    fc_min_s=max(0.0, num(self.fc_min_s, 3.0)))
 
     def _add(self):
         job = self._make_job()
@@ -1659,7 +1672,13 @@ class App(tk.Tk):
                 st = "fertig" + (f" – {col.upper()}" if col else "") + \
                     (f" ({len(res['warnings'])} Hinweise)" if res["warnings"] else "")
                 self.msgs.put(("status", j, st))
-            except ff.Cancelled:
+            except ff.Cancelled as e:
+                from .pipeline import JobPaused
+                if isinstance(e, JobPaused):
+                    self.msgs.put(("status", j, "pausiert – Projekt gespeichert"))
+                    self.msgs.put(("log", f"Pausiert. Bearbeitungsstand gespeichert in {e.path}. Weitermachen: "
+                                          "Datei → Projekt laden, dann Start."))
+                    continue
                 self.msgs.put(("status", j, "abgebrochen"))
                 self.msgs.put(("log", "Abgebrochen."))
                 break
@@ -1863,9 +1882,9 @@ class App(tk.Tk):
                 "mode": self.mode, "fc_smart": self.fc_smart, "fc_encoder": self.fc_encoder, "fc_crf": self.fc_crf,
                 "fc_preset": self.fc_preset, "fc_res": self.fc_res, "fc_full_deint": self.fc_full_deint,
                 "fc_deint": self.fc_deint, "fc_fpsconv": self.fc_fpsconv, "fc_frame": self.fc_frame,
-                "fc_zoom": self.fc_zoom, "fc_dx": self.fc_dx, "fc_dy": self.fc_dy, "fc_aspect": self.fc_aspect,
+                "fc_cl": self.fc_cl, "fc_ct": self.fc_ct, "fc_cr": self.fc_cr, "fc_cb": self.fc_cb,
                 "fc_frame_review": self.fc_frame_review, "fc_color": self.fc_color, "fc_bars": self.fc_bars,
-                "fc_external": self.fc_external}
+                "fc_external": self.fc_external, "fc_min_s": self.fc_min_s}
 
     def _save_settings(self):
         try:
@@ -2041,9 +2060,9 @@ class App(tk.Tk):
             return
         if len(sts) == 1:
             j = next(j for j in self.jobs if j.get("status") not in (None, "wartet"))
-            from .pipeline import safe_name, default_name
             jb = j["job"]
-            msg = f"{safe_name(jb.out_name) or default_name(jb.en_path, jb.adj_lang, jb.de_path)}: {sts[0]}"
+            from .pipeline import out_stem
+            msg = f"{out_stem(jb)}: {sts[0]}"
         else:
             n_ok = sum(1 for x in sts if x.startswith("fertig"))
             msg = f"{n_ok} von {len(sts)} Aufträgen fertig."
