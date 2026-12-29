@@ -1,5 +1,5 @@
-DubSync – Version 2.1 Beta
-=====================================
+DubSync – Version 2.2 Beta
+=======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
 
@@ -37,7 +37,8 @@ SO ARBEITET DUBSYNC
 3. Szenen: Fehlende, zusätzliche und umgestellte Szenen (andere Reihenfolge) werden
    erkannt – auf Wunsch im ganzen Film. Werbeblöcke in TV-Aufnahmen werden entfernt.
 4. Feinabgleich: Der Versatz wird alle 20 Sekunden auf Bruchteile einer Millisekunde
-   gemessen. PAL-Fassungen (4 % schneller) werden erkannt und ausgeglichen.
+   gemessen. PAL-Fassungen (4 % schneller) werden erkannt und ausgeglichen – ebenso
+   ungewöhnliches und SCHWANKENDES Tempo (neu in 2.2, siehe SCHWANKENDES TEMPO).
 5. Versatzsprünge und Empfangsfehler: Nach dem Start fragt DubSync, ob die anzupassende
    Fassung eine TV-Aufnahme ist. Nur dann werden Empfangsfehler (fehlende Millisekunden,
    Aussetzer, Knackser) gesucht und nach Wahl behandelt. Sonst gelten kleine
@@ -106,16 +107,37 @@ einem aufgeräumten EXE-Ordner), die Einstellungen bleiben erhalten.
 
 BEDIENUNG
 ---------
+Das Hauptfenster passt ab 1366×768 ohne Bildlauf (neu in 2.2); nur bei sehr
+kleinem Bildschirm oder sehr großer Schrift erscheint eine Bildlaufleiste. Die Fenster-
+größe wird gemerkt. Was nur für Dubben bzw. nur für den Fan-Cut gilt, wird im jeweils
+anderen Modus ausgeblendet.
+- Protokoll: Knopf "Protokoll anzeigen" (oder Menü Datei) öffnet es in einem eigenen
+  Fenster – verschiebbar, auch auf einen zweiten Bildschirm. Bei einem Hinweis oder
+  Fehler öffnet es sich von selbst. Dort auch Leeren, Speichern und Debug-Modus.
+- Einstellungen: Knopf "Einstellungen …" (oder Menü Datei) – Beim Schließen (X),
+  Darstellung, TMDB- und DeepL-Schlüssel, eigene Kennzeichen, Grafikkarte zum
+  Dekodieren, Spracherkennung (Modell) und "Rechnen auf", Teile/Schnittlisten zum
+  Nachbearbeiten, Fanedit-Schnittliste, Debug-Modus.
+
 1. Quellen
    - Referenz-Fassung: bestimmt Länge und Bild (Video oder nur Ton) + ihre Sprache.
    - Anzupassende Fassung: die Spur, die passend gemacht wird + ihre Sprache.
    - Tonspur jeweils im Auswahlfeld wählen. Pfade können auch eingefügt werden.
+   - Beide Fassungen dürfen dieselbe Sprache haben (neu in 2.2), z. B. Kinofassung mit
+     alter Synchro und Director's Cut mit neuer Synchro – siehe GLEICHE SPRACHE.
    - "Weitere Spuren …": zusätzliche Spuren derselben Datei (z. B. Stereo-Fassung,
      Kommentar) mit derselben Schnittliste anpassen.
 
 2. Ausgabe
    - Zielformat (wird beim Start abgefragt), Bitrate, Kanäle, Abtastrate.
-   - Als MKV mit Video ausgeben, Original-Spuren behalten, Name der neuen Spur,
+   - Kanäle (neu in 2.2), Standard "Automatisch – beste der beiden": Die fertige
+     Spur bekommt die höhere Kanalzahl von Referenz und anzupassender Spur (höchstens
+     7.1 bzw. was das Format kann). Stücke mit weniger Kanälen werden hochgerechnet
+     (Pseudo-5.1/7.1), siehe KANÄLE UND PSEUDO-5.1. "Wie anzupassende Spur" = nie
+     hochrechnen; Stereo/5.1/7.1/Mono = fest (weniger Kanäle = heruntermischen).
+   - Ausgabe (neu in 2.2): "MKV mit Video", "Nur Tonspur" (nur die fertige Tonspur als
+     Datei, ohne Video) oder "Beides" (MKV und die Tonspur zusätzlich als eigene Datei).
+   - Original-Spuren behalten, Name der neuen Spur,
      Haupt-Tonspur (spielt der Player automatisch), Dateiname, Zielordner.
    - "Name suchen …" neben dem Dateinamen (neu in 2.1), siehe NAME SUCHEN.
    - Vorschlag für den Dateinamen (neu in 2.1): Titel und Folgentitel aus der
@@ -124,14 +146,20 @@ BEDIENUNG
      Referenz.
 
 3. Optionen
-   - Lautstärke angleichen, Tempo (PAL) erkennen, Kapitelmarken, Hörproben + Bericht.
+   - Lautstärke angleichen, Tempo erkennen (PAL, frei gemessen, schwankend),
+     Kapitelmarken. Hörproben der Übergänge und der Bericht werden immer erstellt.
+   - Maximale Genauigkeit (neu in 2.2), siehe MAXIMALE GENAUIGKEIT.
+   - Fest eingestellt seit 2.2 (nicht mehr wählbar): Überblendung an Schnitten
+     20 ms, Versatz-Suche bis 15 Minuten, Empfindlichkeit "Normal".
+   - Teile zum Nachbearbeiten (jetzt unter "Einstellungen …"), siehe TEILE UND
+     SCHNITTLISTEN.
    - Vor dem Schreiben prüfen: öffnet das Prüf-Fenster (siehe unten).
    - Umgestellte Szenen erkennen: sucht jede Szene im ganzen Film.
    - Bildabgleich (Standard: an): wird automatisch genutzt, wenn Referenz und
      anzupassende Datei ein Video haben. Kostet etwas Zeit (beide Videos werden einmal
      gelesen), macht die Erkennung aber deutlich sicherer – vor allem bei Dialogszenen,
      TV-Aufnahmen und kurzen oder umgestellten Szenen. "Grafikkarte zum Dekodieren
-     nutzen" beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
+     nutzen" (unter "Einstellungen …") beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
      genommen. Passen die Bilder gar nicht zusammen (z. B. anderer Bildausschnitt),
      schaltet DubSync den Bildabgleich von selbst ab.
    - Empfangsfehler suchen: Nach dem Klick auf "Start" fragt DubSync einmal (bei einer
@@ -151,10 +179,12 @@ BEDIENUNG
 
 4. Sprache & Untertitel
    - Übergänge in Sprechpausen legen (max. Verlängerung einstellbar, Standard 3 s).
-   - Spracherkennung (Modell) und "Rechnen auf": Automatisch / NVIDIA (CUDA) /
-     AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
+   - Spracherkennung (Modell) und "Rechnen auf" (unter "Einstellungen …"): Automatisch /
+     NVIDIA (CUDA) / AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
    - Forced-Untertitel für eingefügte Stellen: aus einer Untertitelspur, einer SRT-Datei
      oder automatisch erstellt und übersetzt (mehrere Sprachen möglich, optional DeepL).
+     Zeilen, die nur Musik oder Geräusche beschreiben ("(upbeat music)", "[Musik]",
+     "♪ …"), werden weggelassen (neu in 2.2).
    - Untertitel der anzupassenden Fassung mit übertragen: z. B. deutsche TV-Untertitel
      werden auf die lange Fassung umgerechnet und als eigene Spur eingefügt.
 
@@ -183,6 +213,21 @@ sicher entscheiden kann, wird ein Prüfpunkt mit Befund und Vorschlag:
    Abschnitt passt nicht      Bild (und Ton) passen nicht – evtl. bessere Stelle gefunden
    Sehr weit entfernt         Zuordnung weit weg von der Umgebung und nicht eindeutig
    Doppelt verwendet          derselbe Teil würde zweimal eingesetzt
+KANÄLE UND PSEUDO-5.1 (neu in 2.2)
+----------------------------------
+Gilt für Dubben und Fan-Cut. Haben die Fassungen verschieden viele Kanäle, bekommt die
+fertige Spur die bessere Kanalzahl, z. B. deutsche Spur Stereo + Referenz 5.1 →
+fertige Spur 5.1: Die eingefügten Stellen bleiben echtes 5.1, die deutschen Stücke
+werden hochgerechnet. Umgekehrt (deutsch 5.1, Referenz Stereo) werden die Referenz-
+Stellen hochgerechnet; 5.1 + 7.1 → 7.1.
+- Verfahren: ffmpeg-Upmix "surround" – trennt Sprache, Musik und Raum nach Frequenzen.
+  Bei Dolby-Surround-Stereo (viele alte TV-, VHS- und DVD-Spuren) holt es Center und
+  Rückkanal wieder heraus. Seine feste Verzögerung wird samplegenau ausgeglichen, die
+  Synchronität bleibt exakt. Mono kommt in den Center.
+- Der Spurtitel sagt es dazu, z. B. "Deutsch (angepasst, Pseudo-5.1 aus Stereo)".
+- Hochgerechnetes 5.1 bleibt künstlich – an Übergängen zu echten 5.1-Stellen kann man
+  den Unterschied hören. Wer das nicht will: Kanäle "Wie anzupassende Spur".
+
 KONTROLLFENSTER (neu in 2.0)
 Vor dem Schreiben öffnet sich das Kontrollfenster:
 - Eigener Player (kein zusätzliches Programm nötig): Bild der Referenz mit dem zusammengesetzten Ton.
@@ -195,7 +240,7 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
   nach einer Änderung oder "Rückgängig" der Ton neu zusammengesetzt wird.
 - Timeline: Mausrad = zoomen, ziehen = verschieben, Klick = hinspringen.
   Farben: Blau = anzupassende Spur, Hellblau = gedehnt/verschoben/geändert,
-  Rot = Referenz, Gelb = Stille. Darunter Sicherheit (grün/gelb/rot) und die
+  Rot = Referenz, Gelb = Stille, Grau = wird nicht eingesetzt (Fan-Cut). Darunter Sicherheit (grün/gelb/rot) und die
   Übersicht über den ganzen Film. Die kompletten Spuren beider Fassungen sind immer zu
   sehen; die deutsche zeigt jedes Stück dort, wo es im Ergebnis landet (Lücke = dort
   fehlt Deutsch). Zum Bearbeiten der ganzen Spuren hineinzoomen (unter 1½ Minuten).
@@ -205,7 +250,9 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
 - Feinziehen (neu in 2.1): Strg dazu gedrückt halten (auch mitten im Ziehen). Dann
   bewegt sich Kante bzw. Ton nur 1 ms je Bildpunkt Mausweg – egal wie weit gezoomt ist –
   und rastet nicht ein. So lässt sich jede Stelle millisekundengenau treffen.
-- Rechtsklick: Quelle wählen (anzupassende Spur / Referenz / Stille), Stück teilen.
+- Rechtsklick: Quelle wählen (anzupassende Spur / Referenz / Stille), Stück teilen –
+  an der Mausposition oder am Abspiel-Zeiger. Taste S teilt am Abspiel-Zeiger (neu in
+  2.2). Die beiden Hälften bleiben getrennt, auch wenn sie dieselbe Quelle haben.
 - "Alle kleinen Referenz-Stücke (unter 3 s) auf …": schnell alles zurück auf die
   anzupassende Spur. Strg+Z / Strg+Y = rückgängig / wiederholen.
 - "Ganze Spur nur gedehnt verwenden (keine Schnitte)" (neu in 2.1): Notknopf für
@@ -213,9 +260,39 @@ Vor dem Schreiben öffnet sich das Kontrollfenster:
   Versatz durch, nur Anfang/Ende ohne Ton bleiben Referenz. Mit "Rückgängig" zurück.
 - "Übernehmen und schreiben" erstellt die Datei. Die Änderungen stehen auch in der
   Projektdatei.
+- "Speichern und später weitermachen" (neu in 2.2): speichert alles samt deinen
+  Änderungen in die Projektdatei und bricht den Auftrag ohne Datei ab. Später die
+  Projektdatei laden (Menü "Projekt (gespeicherte Analyse) laden …" bzw. "--project") – das Kontrollfenster öffnet sich
+  wieder mit genau deinem Stand. Das Fenster hat jetzt auch Minimieren/Maximieren.
+
+WAS BEDEUTEN FARBEN, TEMPO UND dB? (neu in 2.2)
+- Info-Zeile "Tempo": "unverändert (×1,0000) – nur verschoben" heißt, das Stück läuft
+  in Originalgeschwindigkeit, es liegt nur zeitlich woanders. Steht dort ×1,0010 o. Ä.,
+  wird es gedehnt/gestaucht. Die Zeile "Hellblau, weil:" nennt den Grund (verschoben,
+  gedehnt, von Hand geändert, lauter/leiser).
+- Tempo-Anpassung, ähnlich wie bei tsMuxeR: Laufen beide Fassungen gleich schnell,
+  wird NICHTS gedehnt – die Stücke werden nur verschoben und geschnitten. Gedehnt wird
+  nur, wenn die Fassungen messbar verschieden schnell sind (z. B. PAL 25 gegen Kino
+  23,976 = ×1,0427) oder das Tempo im Film schwankt (alte Abtastungen, TV-Aufnahmen;
+  Option "Maximale Genauigkeit"). Der Ton wird dann in der Tonhöhe korrigiert.
+- dB: "Lautstärke-Korrektur dieses Stücks: −1,5 dB (automatisch)" ist die Anpassung des
+  ganzen Stücks an die Umgebung (oder "(von Hand)" mit den Knöpfen −3/−1/+1/+3 dB).
+  "Sprung +8 dB" auf der Timeline ist dagegen der Pegelunterschied genau an einem
+  Übergang zwischen zwei Stücken – ein Hinweis, dass man dort hinhören sollte.
+- Übergänge (▼): In der Info-Zeile "Übergang Anfang/Ende" steht, warum dort ein
+  Übergang ist (Quelle wechselt, Schnitt mit übersprungener Zeit, feine Nachführung
+  des Versatzes …). Übergänge, an denen sich nichts ändert, werden automatisch
+  zusammengefasst. Rechtsklick → "Übergang am Anfang/Ende entfernen" verbindet zwei
+  Stücke von Hand (Strg+Z macht es rückgängig).
+
+KLEINE BILDSCHIRME (neu in 2.2)
+Das Hauptfenster passt ab 1366×768 ohne Bildlauf. Kontrollfenster und "Name suchen"
+passen sich kleinen Bildschirmen an (z. B. 1280×720). Was nicht hineinpasst, lässt sich
+mit dem Mausrad bzw. der Bildlaufleiste rechts erreichen; im Kontrollfenster bleiben Timeline und "Übernehmen und schreiben"
+immer sichtbar.
 
 DARSTELLUNG UND SCHRIFTGRÖSSE (neu in 2.1)
-Menü "Ansicht" (oder "3. Optionen" → "Darstellung"): Hell, Dunkel oder Wie Windows
+Menü "Ansicht" (oder "Einstellungen …" → "Darstellung"): Hell, Dunkel oder Wie Windows
 (folgt der Windows-Einstellung "App-Modus"). Gilt auch für das Kontrollfenster.
 Schrift größer/kleiner: Strg + / Strg − ; Strg 0 = normale Größe. Beides wird gespeichert.
 
@@ -225,7 +302,7 @@ Beim ersten Klick auf das X fragt DubSync, was passieren soll:
 - In den Infobereich verkleinern (Symbol unten rechts neben der Uhr; Doppelklick oder
   Rechtsklick → "DubSync öffnen" holt das Fenster zurück, Rechtsklick → "Beenden")
 - DubSync beenden
-Die Wahl wird gespeichert. Ändern: "3. Optionen" → "Beim Schließen (X)".
+Die Wahl wird gespeichert. Ändern: "Einstellungen …" → "Beim Schließen (X)".
 "Datei → Beenden" beendet DubSync immer. Läuft DubSync verkleinert weiter, meldet
 Windows, wenn alle Aufträge fertig sind (mit Ampel), und das Fenster kommt von selbst
 zurück, sobald eine Entscheidung nötig ist (z. B. das Kontrollfenster).
@@ -272,6 +349,82 @@ AMPEL
    ROT   bitte genau prüfen: Fassungen sehr verschieden, ungewöhnlich viel Referenz-Ton
          oder die Kontrolle der fertigen Datei hat ein Problem gefunden
 Die Ampel steht im Prüf-Fenster, im Protokoll, im Bericht und in der Warteschlange.
+Nur zur Info (ändert die Farbe nicht, neu in 2.2): anderes Bildformat der Fassungen und
+ungenutzte Teile der anzupassenden Fassung.
+
+TEILE UND SCHNITTLISTEN (neu in 2.2)
+------------------------------------
+"Einstellungen …" → "Nachbearbeiten im Schnittprogramm" → "Teile ausgeben":
+- Nur Schnittliste: <Name>.Schnittliste.edl und <Name>.Schnittliste.otio. Jedes Stück
+  der fertigen Fassung, fortlaufend nummeriert, mit Quelldatei und Zeiten.
+  EDL (CMX3600) lesen DaVinci Resolve, Premiere, Shotcut und Kdenlive; die .otio-Datei
+  (OpenTimelineIO) enthält zusätzlich die Tempo-Angleichung (z. B. PAL) – in der EDL
+  laufen die Stücke der anzupassenden Fassung im Original-Tempo.
+- Dazu Einzeldateien bildgenau: Ordner <Name>_Teile mit Teil_001_<Sprache>.mkv … – Bild
+  und Ton, neu kodiert (H.264, Ton FLAC), Tempo an die Referenz angeglichen. Dauert.
+- Dazu Einzeldateien schnell: wie oben, aber nur kopiert. Geht sehr schnell, die Schnitte
+  sind aber nur an Schlüsselbildern genau (oft bis zu einige Sekunden daneben).
+- Fanedit-Schnittliste (eigener Haken, ebenfalls unter "Einstellungen …"): <Name>.Fanedit.edl/.otio. Die Schnittfolge der
+  ANZUPASSENDEN Fassung, aber überall, wo es geht, mit dem Bild der Referenz – z. B. eine
+  deutsche Kinofassung mit dem HD-Bild einer längeren Blu-ray. Stellen, die es nur in der
+  anzupassenden Fassung gibt, nehmen deren eigenes Bild. Als Ton liegt die komplette
+  anzupassende Spur darunter. Im Schnittprogramm laden und ausgeben.
+
+GLEICHE SPRACHE (neu in 2.2)
+----------------------------
+Beispiel: Kinofassung mit alter deutscher Synchro und Director's Cut mit neuer deutscher
+Synchro. Gewünscht ist meist die alte Synchro auf der langen Fassung:
+- Referenz-Fassung = Director's Cut (bestimmt Länge und Bild), Sprache Deutsch.
+- Anzupassende Fassung = Kinofassung (alte Synchro), Sprache ebenfalls Deutsch.
+Fehlende Szenen kommen dann aus der neuen Synchro. Anzeigen, Bericht und Kontrollfenster
+schreiben "Deutsch (Referenz)" bzw. "Deutsch (anzupassen)". Automatische Untertitel
+entfallen, da beide Fassungen dieselbe Sprache haben. Weil die Stimmen verschieden sind,
+fallen die Wechsel stärker auf – Übergänge am besten im Kontrollfenster anhören.
+
+SCHWANKENDES TEMPO (neu in 2.2)
+-------------------------------
+Manche TV-Aufnahmen (z. B. Sender, die Filme unterschiedlich schnell abspielen) und
+VHS-Aufnahmen (Gleichlauf) laufen nicht mit einem festen Tempo, sondern schwankend –
+mal schneller, mal langsamer. DubSync erkennt das selbst:
+- Die anzupassende Spur wird abschnittsweise verfolgt; daraus entsteht eine Tempo-Kurve.
+  Schnitte und Werbung bleiben dabei Schnitte.
+- Tonhöhe: DubSync misst an Musik und Geräuschen, ob die Tonhöhe mit dem Tempo mitging
+  (Aufnahme wurde einfach schneller abgespielt) oder gleich blieb. Danach richtet sich,
+  ob Tempo und Tonhöhe zurückgerechnet werden oder nur das Tempo (Tonhöhe bleibt).
+- Die Kurve wird gegen die Referenz nachgemessen und nachgebessert, bis sie auf etwa
+  1 ms passt. Eine Gegenprobe stellt sicher, dass die Kurve wirklich besser passt als ein
+  festes Tempo – sonst bleibt alles wie bisher.
+- Ein ungewöhnliches, aber gleichbleibendes Tempo (z. B. 1,113) wird frei gemessen.
+- Protokoll und Bericht nennen den Bereich (z. B. "Faktor 1,000 bis 1,113"); die Ampel
+  bleibt davon unberührt (nur "Zur Info"). Im Kontrollfenster zeigt die Zeile "Tempo"
+  die Kurve.
+Genauigkeit in den Tests: wo Musik/Geräusche zu hören sind, meist unter 0,3 ms,
+in 95 % der Zeit unter etwa 1,5 ms. Bleibt die Tonhöhe beim Ausgleichen gleich, sind
+es einige Millisekunden (das Verfahren dafür arbeitet in kleinen Stücken). An Stellen
+nur mit Dialog (keine gemeinsamen Geräusche) wird die Kurve überbrückt – dort ist
+sie weniger genau (Sicherheit "mittel"/"unsicher").
+Hinweis: Für das Ausgleichen legt DubSync eine verlustfreie Zwischenkopie der Spur im
+Zielordner an (bei 90 Minuten 5.1 etwa 2–4 GB, wird danach gelöscht).
+
+MAXIMALE GENAUIGKEIT (neu in 2.2)
+---------------------------------
+"3. Optionen" → "Maximale Genauigkeit (sehr langsam)". Dann:
+- Tempo-Verlauf wird immer geprüft und feiner: erst alle 3 Sekunden, dann jede Sekunde
+  überall dort, wo sich das Tempo ändert, die Übereinstimmung schwach ist oder eine Szene
+  anfängt/aufhört. Ab etwa 20 Minuten Film laufen dabei alle Prozessorkerne gleichzeitig
+  (mit der Umgebungsvariable DUBSYNC_KERNE=1 nur ein Kern). Klappt das
+  nicht, wird automatisch auf einem Kern gerechnet.
+- Tempo-Erkennung mit 120 statt 40 Messstellen, Feinabgleich alle 5 statt 20 Sekunden.
+- Bildabgleich Bild für Bild in der vollen Bildrate der Datei (bis 60 Bilder/s).
+- Jedes Stück der anzupassenden Spur wird jede Sekunde gegen die Referenz nachgemessen;
+  gleichbleibende Abweichungen werden nachgebessert.
+- Die fertige Datei wird jede Sekunde nachgemessen.
+- Kontrollfenster: Die Zeile "Sicherheit" zeigt Sekunde für Sekunde, wie sicher die
+  Stelle ist (grün = nachgemessen und passt, gelb = Abweichung, rot = unsicher bzw. nicht
+  messbar, z. B. nur Dialog ohne gemeinsame Geräusche).
+- Bericht: Abschnitt "Genauigkeit" mit Median, 95-%-Wert, größter Abweichung und den
+  schlechtesten Stellen.
+Dauer: etwa zwei- bis fünfmal so lange wie normal.
 
 NAME SUCHEN (neu in 2.1)
 ------------------------
@@ -284,8 +437,8 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
   "Folge 12" bzw. "Teil 2" die Folgennummer. "fernsehserien.de im Browser öffnen" zeigt die
   Seite dort zum Nachschauen an.
 - TMDB braucht einen eigenen, kostenlosen Schlüssel: Konto auf themoviedb.org anlegen,
-  unter Einstellungen → API einen Schlüssel anfordern und unter "3. Optionen" →
-  "TMDB-Schlüssel" eintragen (API-Schlüssel oder Lesezugriffs-Token). Er wird nur an
+  unter Einstellungen → API einen Schlüssel anfordern und in DubSync unter
+  "Einstellungen …" → "TMDB-Schlüssel" eintragen (API-Schlüssel oder Lesezugriffs-Token). Er wird nur an
   TMDB gesendet, lokal gespeichert und nicht in den Fehlerbericht gepackt.
 - Bei Serien die Serie anklicken: Die Folgenliste wird geladen und die passende Folge
   wird über den TITEL gesucht (erst danach über die Nummer), denn die Zählweisen
@@ -304,7 +457,7 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
   Ende vor "-Gruppe". Hervorgehoben = steht schon im Namen; ein zweiter Klick entfernt es. Vorbelegt aus dem Video (Auflösung, Codec, HDR/DV), aus dem
   Zielformat der neuen Spur (z. B. DDP5.1), aus den Sprachen (GERMAN, DL bei zwei
   Sprachen, ML bei mehr) und aus dem Original-Dateinamen (Quelle, Dienst). Eigene
-  Kennzeichen unter "3. Optionen" (mit Komma getrennt).
+  Kennzeichen unter "Einstellungen …" (mit Komma getrennt).
 - Trenner (Punkt, Leerzeichen, Unterstrich), Umlaute ersetzen (ä → ae), Jahr in
   Klammern bei Filmen. Die Vorschau zeigt den fertigen Namen.
 - "In die MKV schreiben": Titel in der MKV (Vorschläge oder frei) und die Kennungen
@@ -317,6 +470,97 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
   kommt eine Liste zum Bestätigen; unsichere Zuordnungen sind mit "?" markiert.
 Daten: TMDB, Wikipedia (CC BY-SA), TVmaze (CC BY-SA).
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+FAN-CUT (FEHLENDE SZENEN MIT BILD UND TON EINSETZEN)
+----------------------------------------------------
+Oben bei den Quellen: Modus "Fan-Cut". Dann heißen die Felder:
+- Hauptfassung: wird komplett verwendet – Bild, alle Tonspuren, alle Untertitel, Kapitel.
+  Auch Szenen, die nur sie hat, bleiben drin.
+- Ergänzung: liefert nur die Szenen, die der Hauptfassung fehlen – jede, egal wie klein
+  (Bild und Ton). Der Fan-Cut kann also länger werden als beide Dateien.
+Beispiel: deutsche Kinofassung in 1080p als Hauptfassung, längere VHS-Aufnahme als
+Ergänzung. Die Sprache ist egal (deutsch/deutsch, englisch/englisch oder gemischt).
+
+Außerdem:
+- Gleiche Sprache zuerst: Hat die Hauptfassung eine Tonspur in der Sprache der
+  Ergänzung (z. B. Englisch), sucht DubSync die Szenen mit DIESER Spur – das ist viel
+  genauer. Deutsch und alle anderen Spuren werden danach genau gleich geschnitten.
+  Gibt es keine solche Spur, steht ein Hinweis im Protokoll.
+- Keine doppelten Szenen: Vor dem Einsetzen wird jede Szene per Bild mit der
+  Hauptfassung verglichen. Ist sie dort schon vorhanden (z. B. an anderer Stelle oder
+  mit anderer Musik, typisch bei Workprints), wird sie NICHT eingesetzt – im
+  Kontrollfenster grau ("doppelt – nicht einsetzen"), darunter das Bild der Stelle in
+  der Hauptfassung.
+- Mindestlänge (Reiter "Fan-Cut", Standard 3 s): Kürzere Stücke werden nicht
+  automatisch eingesetzt (meist nur Schnitt-Unterschiede von ein paar Bildern). Sie
+  stehen grau im Kontrollfenster; Rechtsklick → "Diese Stelle einsetzen" setzt sie
+  doch ein (und umgekehrt "NICHT einsetzen").
+- Vor dem Start: Kann die Hauptfassung nicht per Smart-Cut kopiert werden (z. B.
+  VC-1 von Blu-ray, MPEG-2), misst DubSync kurz die Kodier-Geschwindigkeit, nennt die
+  ungefähre Dauer und fragt, ob es losgehen soll.
+- Schneller: Die Tempo-Verfolgung läuft im Fan-Cut nur, wenn sie nötig ist, nutzt
+  alle Prozessorkerne und eine schnelle Grobsuche. Die Bildprüfung am Ende prüft nur
+  die kopierten Stücke und baut höchstens einmal gezielt nach (kein blindes Neubauen).
+- Name: Ergebnis heißt automatisch "<Hauptfassung>.FanCut.mkv".
+
+AUSSCHNITT-FENSTER (neu in 2.2)
+Zwei Wege (Reiter "Fan-Cut"):
+- Vor dem Start: Knopf "Ausschnitt einstellen (Crop-Fenster) …",
+  sobald beide Dateien gewählt sind. Der Ausschnitt gilt dann für alle eingesetzten
+  Szenen. Da vor der Analyse noch nicht feststeht, welche Szenen eingesetzt werden,
+  zeigt der Regler Stellen aus dem ganzen Film; die Hauptfassung rechts ist nur
+  ungefähr dieselbe Stelle. "Automatisch" schaltet zurück auf den Bildvergleich.
+- Im Lauf: Häkchen "Im Lauf nochmal im Crop-Fenster prüfen" – dann mit den echten
+  eingesetzten Szenen und auf Wunsch eigenem Ausschnitt je Szene.
+Links das Bild der Ergänzung groß, rechts das Ergebnis:
+- Mausrad = zoomen (an der Mausposition), rechte oder mittlere Maustaste ziehen =
+  Bild verschieben, "Ganzes Bild" = alles einpassen.
+- Rahmen ziehen: an den Kanten und Ecken größer/kleiner, innen verschieben, außerhalb
+  einen neuen Rahmen aufziehen. Pfeiltasten = 1 Pixel, mit Umschalt 10 Pixel.
+- Felder Oben/Unten/Links/Rechts: Zahlen eintippen (Pixel, die abgeschnitten werden) –
+  der Rahmen folgt; ziehst du den Rahmen, ändern sich die Zahlen mit.
+- Anzeige von Größe und Seitenverhältnis (Ergänzung vs. Hauptfassung, mit Hinweis
+  "gestreckt/gestaucht"); "Seitenverhältnis der Hauptfassung halten" sperrt das Verhältnis.
+- Knöpfe: "Kein Zuschnitt", "Automatik: Bild füllen" (Vorschlag ohne die schwarzen
+  Balken der Ergänzung), "Automatik: Maßstab wie Hauptfassung", "Ganzes Bild mit
+  Rändern". Ist die Automatik unsicher, steht das dabei.
+- Rechts: nur Ergebnis, nebeneinander mit der Hauptfassung oder überlagert (Regler).
+- Szenen-Regler: durch alle eingesetzten Szenen blättern. Ein Ausschnitt für alle,
+  oder "Eigener Ausschnitt nur für diese Szene".
+
+Geprüft wird wie beim Dubben (Analyse, Prüfpunkte, Kontrollfenster, Ampel, Bericht). Im
+Kontrollfenster gibt es zwei Bildzeilen: oben die Ergänzung, darunter die Hauptfassung an
+derselben Stelle ("fehlt – wird eingesetzt" = Szene aus der Ergänzung).
+
+Tonspuren: Jede Tonspur der Hauptfassung wird an den eingesetzten Szenen mit der
+Ergänzungs-Spur derselben Sprache gefüllt (sonst mit der gewählten Spur), im Format der
+Hauptfassung. Tempo (z. B. PAL 25 gegen Kino 23,976) wird an die Hauptfassung angepasst.
+Sind die Sprachen verschieden: Reiter "Sprache & Untertitel" → Forced-Untertitel für die
+eingesetzten Szenen (Sprache der Hauptfassung).
+
+Bild (Reiter "Fan-Cut"):
+- Smart-Cut (Standard): die Hauptfassung wird zwischen Schlüsselbildern unverändert
+  kopiert; neu kodiert werden nur die eingesetzten Szenen und wenige Bilder an jeder
+  Schnittstelle – mit denselben Einstellungen wie die Hauptfassung (H.264/HEVC, Profil,
+  Bildrate, Halbbilder, Farbraum, HDR10). Geht das nicht (z. B. MPEG-2, VC-1, schwankende
+  Bildrate), wird automatisch komplett neu kodiert (Hinweis im Protokoll).
+- Komplett neu kodieren: x264, x265 oder NVENC, Qualität, Tempo, Auflösung, auf Wunsch
+  Halbbilder der Hauptfassung entfernen.
+- Eingesetzte Szenen: Halbbilder/Pulldown werden erkannt und entfernt, Bildrate wird
+  angeglichen (Bilder weglassen/doppeln oder Zwischenbilder berechnen), Ausschnitt und
+  Seitenverhältnis automatisch (oder von Hand: Pixel oben/unten/links/rechts), schwarze
+  Balken wie in der Hauptfassung, Farbe/Helligkeit automatisch angeglichen, SDR ↔ HDR
+  umgerechnet. Ausschnitt von Hand im Ausschnitt-Fenster (siehe oben).
+- Kodierer, CRF, Tempo und Auflösung erscheinen nur bei "Komplett neu kodieren".
+- Externe Bearbeitung (mit einem anderen Programm): DubSync speichert die eingesetzten Szenen
+  verlustfrei im Ordner "<Name>_Szenen\1_Original", wartet, und übernimmt die Dateien mit
+  gleichem Namen aus "<Name>_Szenen\2_Bearbeitet" (Endung und Bildrate egal).
+- Dolby Vision: die Zusatz-Ebene wird entfernt, HDR10 bleibt.
+Nach dem Schreiben werden die kopierten Stücke Bild für Bild mit der Hauptfassung
+verglichen; ein fehlerhaftes Stück wird gezielt neu kodiert (höchstens ein Durchgang).
+Platzbedarf: etwa doppelt so viel wie die Hauptfassung groß ist.
+Ergebnis: <Hauptfassung>.FanCut.mkv (Name änderbar) und der Bericht mit Abschnitt "Fan-Cut".
+
 
 KONTROLLE DER FERTIGEN DATEI
 ----------------------------
@@ -361,7 +605,7 @@ ERGEBNIS (im Zielordner)
 FEHLER MELDEN
 -------------
 Diese Version ist eine Testversion. Rückmeldungen helfen sehr!
-1. Haken "Debug-Modus" über dem Protokoll setzen (geht auch während der Arbeit).
+1. Haken "Debug-Modus" setzen – im Protokoll-Fenster oder unter "Einstellungen …" (geht auch während der Arbeit).
 2. Menü Hilfe → "Fehlerbericht erstellen". Das erzeugt eine ZIP mit Protokoll,
    Systeminfos, Bericht und Projekt. Benutzername und persönliche Ordner werden dabei
    automatisch entfernt, der DeepL-Schlüssel ist nie enthalten. Bei einem Fehler bietet
@@ -408,6 +652,9 @@ HÄUFIGE PROBLEME
 - ffmpeg-Download klappt nicht: ffmpeg.exe und ffprobe.exe von
   https://www.gyan.dev/ffmpeg/builds/ laden und in den Ordner ffmpeg\bin legen.
 - Selbsttest nicht bestanden: Fehlerbericht erstellen und im Forum melden.
+- "Can't write packet with unknown timestamp" beim Schreiben der MKV (z. B. XviD in AVI):
+  seit 2.2 behoben – Zeitstempel werden ergänzt. Klappt es mit Kapiteln trotzdem nicht,
+  schreibt DubSync die MKV ohne Kapitel und sagt das im Protokoll.
 - Fertige Datei bleibt im Player nach wenigen Sekunden hängen (erstellt mit 1.9.1 oder
   älter, mit Untertiteln): Menü Datei → "Fertige Datei prüfen und reparieren …".
 
@@ -418,6 +665,13 @@ KOMMANDOZEILE (ohne Fenster)
         --format "AC3 (Dolby Digital)" [--ref-lang en --adj-lang de] [--err-mode keep]
         [--subs-auto de,fr] [--extra-tracks 1] [--project Name.dubsync.json]
         [--no-video] [--no-video-hw] [--not-tv] [--debug]
+        [--no-mkv | --auch-tonspur] [--teile list|exact|fast] [--fanedit] [--no-upmix]
+        [--max]
+   Fan-Cut (--de = Hauptfassung, --en = Ergänzung):
+   .venv\Scripts\python.exe -m dubsync --fancut --de haupt.mkv --en ergaenzung.mkv --out Zielordner
+        [--fc-full] [--fc-encoder x264|x265|nvenc_h264|nvenc_hevc] [--fc-crf 18]
+        [--fc-preset slow] [--fc-res 1080] [--fc-deint auto|bwdif|ivtc|off] [--fc-interp]
+        [--fc-crop links,oben,rechts,unten] [--fc-min 3] [--fc-no-color] [--fc-no-bars]
    Fertige Datei prüfen (und mit --repair eine reparierte Kopie anlegen):
    .venv\Scripts\python.exe -m dubsync --check-file film.mkv [--repair]
 

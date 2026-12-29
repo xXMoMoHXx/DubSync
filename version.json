@@ -1,9 +1,23 @@
 {
-  "version": "2.1 Beta",
+  "version": "2.2 Beta",
   "url": "https://github.com/xXMoMoHXx/DubSync/releases",
-  "date": "2026-12-13",
-  "text": "Neue Namenssuche (TMDB, Wikipedia, TVmaze) mit Kennzeichen-Knöpfen, MKV-Titel und IDs; das Bild entscheidet jetzt über Schnitte – kein unnötiger Originalton mehr bei nur gedehnten Fassungen; Feinziehen mit Strg; dunkler Modus und Schriftgröße; Absturz beim EXE-Start behoben.",
+  "date": "2026-12-29",
+  "text": "Neuer Fan-Cut-Modus (fehlende Szenen mit Bild und Ton einsetzen, Smart-Cut, Crop-Fenster), Ausgleich von schwankendem Tempo, maximale Genauigkeit, beste Kanalzahl mit Pseudo-5.1, aufgeräumtes Hauptfenster.",
   "changes": {
+    "2.2 Beta": [
+      "Neu: Fan-Cut – die Hauptfassung (z. B. Blu-ray) bleibt komplett erhalten (Bild, alle Tonspuren, Untertitel, Kapitel); jede Szene, die ihr fehlt, wird mit Bild und Ton aus einer Ergänzung (z. B. Workprint, TV- oder VHS-Fassung) eingesetzt. Umschalter oben bei den Quellen.",
+      "Fan-Cut: Smart-Cut kopiert die Hauptfassung unverändert und kodiert nur die neuen Stellen; ist das nicht möglich (z. B. VC-1, MPEG-2), nennt DubSync vorher die ungefähre Dauer und fragt.",
+      "Fan-Cut: Die Szenensuche nutzt zuerst die Tonspur gleicher Sprache (z. B. Englisch gegen Englisch); alle anderen Spuren werden genauso geschnitten.",
+      "Fan-Cut: Szenen, die laut Bild schon in der Hauptfassung vorkommen, werden nicht doppelt eingesetzt; Einsätze unter 3 s (einstellbar) nur auf Wunsch (Rechtsklick im Kontrollfenster).",
+      "Fan-Cut: Crop-Fenster mit Zoom, ziehbarem Rahmen, Zahlen oben/unten/links/rechts und Vergleich nebeneinander oder überlagert – schon vor dem Start oder im Lauf je Szene. Ausschnitt, Balken, Farbe und SDR/HDR werden an die Hauptfassung angeglichen; Forced-Untertitel für die eingesetzten Stellen.",
+      "Neu: Schwankendes und freies Tempo (TV-, VHS-Aufnahmen) wird als Tempo-Kurve ausgeglichen – Tonhöhe automatisch, mit Gegenprobe.",
+      "Neu: „Maximale Genauigkeit“ – viel dichter messen und nachbessern, Sicherheit je Sekunde im Kontrollfenster, Genauigkeits-Abschnitt im Bericht; nutzt alle Prozessorkerne.",
+      "Neu: Kanäle „Automatisch – beste der beiden“: Die fertige Spur bekommt die bessere Kanalzahl; Stücke mit weniger Kanälen werden samplegenau hochgerechnet (Pseudo-5.1/7.1, steht im Spurtitel).",
+      "Neu: Beide Fassungen dürfen dieselbe Sprache haben (z. B. alte und neue Synchro); Ausgabe als MKV, nur Tonspur oder beides; Schnittlisten (EDL/OTIO), Einzelteile und Fanedit-Schnittliste fürs Schnittprogramm.",
+      "Kontrollfenster: erklärt Tempo, Hellblau und dB; Grund für jeden Übergang; Übergänge verbinden; Teilen am Zeiger; „Speichern und später weitermachen“; Minimieren/Maximieren.",
+      "Hauptfenster aufgeräumt: passt ab 1366×768 ohne Bildlauf; Protokoll in eigenem Fenster (öffnet sich bei Hinweisen von selbst); seltene Einstellungen unter „Einstellungen …“; einige Optionen fest eingestellt.",
+      "Behoben: Abbruch „Can't write packet with unknown timestamp“ bei XviD/DivX-Videos; automatische Untertitel ohne Geräuschzeilen wie „(upbeat music)“."
+    ],
     "2.1 Beta": [
       "Neu: „Name suchen …“ neben dem Dateinamen (Reiter 2. Ausgabe): Vorschläge von TMDB (eigener, kostenloser Schlüssel unter Optionen), Wikipedia Deutsch/Englisch, TVmaze und aus den Dateinamen; fernsehserien.de zum Nachschauen im Browser.",
       "Neu: Folgen werden über den Titel gefunden, nicht nur über die Nummer – die Zählweisen unterscheiden sich (z. B. S2003E02, S01E02, P01E02). Nummerierung frei wählbar; deutsche Folgentitel aus der deutschen Wikipedia-Episodenliste.",

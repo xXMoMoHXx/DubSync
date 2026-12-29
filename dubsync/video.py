@@ -9,6 +9,7 @@
 """
 import collections
 import re
+from fractions import Fraction
 import subprocess
 
 import numpy as np
@@ -49,12 +50,26 @@ def detect_crop(path, v_rel, duration):
     return w, h, x, y
 
 
-def fingerprints(path, info, progress=None, hw=True):
-    """Liest das erste Video der Datei. Rückgabe dict(times=Sekunden (Dateizeit ab 0), frames=uint8[N,H,W])."""
+def native_fps(info):
+    """Bildrate der Datei (für „Bild für Bild“), auf 25…60 begrenzt."""
+    try:
+        f = Fraction(str(info["video"][0]["fps"])).limit_denominator(1001)
+        if f <= 0:
+            return Fraction(VFPS)
+        return min(Fraction(60), max(Fraction(VFPS), f))
+    except Exception:       # noqa: BLE001
+        return VFPS
+
+
+def fingerprints(path, info, progress=None, hw=True, fps=None):
+    """Liest das erste Video der Datei. Rückgabe dict(times=Sekunden (Dateizeit ab 0), frames=uint8[N,H,W]).
+    fps: Abtastrate (Standard 25/s; „maximale Genauigkeit“: volle Bildrate der Datei)."""
+    fps_s = str(fps or VFPS)                 # z. B. "25" oder "30000/1001"
+    fps = float(Fraction(fps_s))
     v = info["video"][0]
     dur = v.get("duration") or info["duration"]
     crop = detect_crop(path, v["rel"], dur)
-    flt = [f"fps={VFPS}"]
+    flt = [f"fps={fps_s}"]
     if crop and crop[0] > 16 and crop[1] > 16:
         flt.append(f"crop={crop[0]}:{crop[1]}:{crop[2]}:{crop[3]}")
     flt += [f"scale={W}:{H}:flags=area", "format=gray"]
@@ -69,7 +84,7 @@ def fingerprints(path, info, progress=None, hw=True):
     threading.Thread(target=lambda: err.extend(l.decode("utf-8", "replace") for l in p.stderr), daemon=True).start()
     fs = W * H
     chunks, n = [], 0
-    expect = int((dur or 0) * VFPS) or None
+    expect = int((dur or 0) * fps) or None
     while True:
         if ff.CANCEL.is_set():
             p.kill()
@@ -86,15 +101,15 @@ def fingerprints(path, info, progress=None, hw=True):
     if n == 0:
         if hw:   # ohne Hardware-Dekodierung erneut versuchen
             ff.dbg("[Bild] Hardware-Dekodierung lieferte nichts – erneut per Prozessor")
-            return fingerprints(path, info, progress, hw=False)
+            return fingerprints(path, info, progress, hw=False, fps=fps)
         raise RuntimeError("Video konnte nicht gelesen werden:\n" + "".join(err)[-800:])
     frames = np.concatenate(chunks)
     # Zeit des ersten Bildes relativ zum Dateianfang
     t0 = max(0.0, (v.get("start_time") or info["start_time"]) - info["start_time"])
-    times = t0 + np.arange(n) / VFPS
-    ff.dbg(f"[Bild] {n} Bilder ({n / VFPS:.1f} s) aus {path.split('/')[-1].split(chr(92))[-1]}, "
+    times = t0 + np.arange(n) / fps
+    ff.dbg(f"[Bild] {n} Bilder ({n / fps:.1f} s, {fps:g}/s) aus {path.split('/')[-1].split(chr(92))[-1]}, "
            f"erstes Bild bei {t0:.3f} s")
-    return dict(times=times, frames=frames, crop=crop)
+    return dict(times=times, frames=frames, crop=crop, fps=fps)
 
 
 def block_vectors(frames):
@@ -123,12 +138,12 @@ def region_series(frames, vec=None):
     return np.stack(out)          # (9, N)
 
 
-def shot_cuts(vec, times):
+def shot_cuts(vec, times, fps=VFPS):
     """Kameraschnitte: Zeitpunkte (Dateizeit), an denen sich das Bild sprunghaft ändert."""
     if len(vec) < 3:
         return np.zeros(0)
     d = 1 - (vec[1:] * vec[:-1]).sum(1)
-    k = 25
+    k = max(5, int(round(fps)))
     pad = np.pad(d, (k, k), mode="edge")
     loc = np.convolve(pad, np.ones(2 * k) / (2 * k), mode="valid")[:len(d)]
     is_cut = (d > 0.25) & (d > 4 * loc + 0.05)
@@ -140,18 +155,24 @@ def shot_cuts(vec, times):
 class VideoTrack:
     """Fingerabdrücke einer Datei, abgebildet auf die Zeitachse ihrer (ggf. tempo-korrigierten) Tonspur."""
 
-    def __init__(self, fp, audio_start_rel, ratio=1.0):
+    def __init__(self, fp, audio_start_rel, ratio=1.0, tmap=None):
         self.ratio = float(ratio)
+        self.fps = float(fp.get("fps", VFPS))
         # Dateizeit -> Zeit der Tonspur (0 = erstes Ton-Sample), dann Tempo-Korrektur
         self.t = (fp["times"] - audio_start_rel) * self.ratio
         self.vec = block_vectors(fp["frames"])
         self.reg = region_series(fp["frames"], self.vec)
-        self.cuts = (shot_cuts(self.vec, fp["times"]) - audio_start_rel) * self.ratio
+        self.cuts = (shot_cuts(self.vec, fp["times"], self.fps) - audio_start_rel) * self.ratio
+        self.step = self.ratio / self.fps
+        if tmap is not None:           # schwankendes Tempo: auf die entzerrte Zeitachse
+            self.t = tmap.x2w(self.t)
+            self.cuts = tmap.x2w(self.cuts)
+            self.step = float(np.median(np.diff(self.t))) if len(self.t) > 2 else self.step
 
     def idx(self, t):
         """Bild-Index zur Zeit t (Tonspur-Zeit), -1 wenn außerhalb."""
         i = np.searchsorted(self.t, np.asarray(t), side="right") - 1
-        return np.where((i >= 0) & (np.asarray(t) <= self.t[-1] + 1.0 / VFPS * self.ratio), i, -1)
+        return np.where((i >= 0) & (np.asarray(t) <= self.t[-1] + self.step), i, -1)
 
     def coarse(self, n_frames, fps=100, frame_t0=0.0):
         """Regionen-Zeitreihen auf das Raster der Ton-Merkmale (100/s) gebracht: (9, n_frames)."""
@@ -177,7 +198,7 @@ def locate_cut(vE, vG, T, dA, dB, L, srcA="de", srcB="de", win=2.5, thr=0.55):
     Vor T zeigt die Referenz dasselbe wie die anzupassende Datei bei t+dA, ab T+L dasselbe wie bei t+dB
     (L>0: dazwischen fehlt das Stück). Rückgabe (T_neu, Deutlichkeit 0..1, auf_Kameraschnitt) oder None.
     """
-    step = 1.0 / VFPS
+    step = 1.0 / getattr(vE, "fps", VFPS)
     ts = np.arange(T - win, T + win, step)
     Lp = max(L, 0.0)
 

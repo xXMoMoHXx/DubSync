@@ -14,6 +14,17 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 
 👉 **[Neueste Version herunterladen](https://github.com/xXMoMoHXx/DubSync/releases)** (ZIP unter „Assets“)
 
+## Neu in 2.2
+
+- **Fan-Cut** *(neuer Modus)*: Die Hauptfassung (z. B. eine Blu-ray) bleibt komplett erhalten – Bild, alle Tonspuren, Untertitel, Kapitel – und jede Szene, die ihr fehlt, wird mit Bild und Ton aus einer Ergänzung (z. B. Workprint, TV- oder VHS-Fassung) eingesetzt. Smart-Cut kopiert die Hauptfassung unverändert und kodiert nur die neuen Stellen. Szenen, die laut Bild schon vorhanden sind, werden nie doppelt eingesetzt; die Szenensuche nutzt zuerst die Tonspur gleicher Sprache
+- **Crop-Fenster** für den Fan-Cut: großes Bild mit Zoom, Rahmen ziehen, Zahlen oben/unten/links/rechts, Vergleich nebeneinander oder überlagert – schon vor dem Start oder im Lauf je Szene; Ausschnitt, schwarze Balken, Farbe und SDR/HDR werden an die Hauptfassung angeglichen
+- **Schwankendes und freies Tempo** (TV-, VHS-Aufnahmen): Tempo-Kurve mit automatischer Tonhöhe und Gegenprobe; **Maximale Genauigkeit** mit Sicherheit je Sekunde im Kontrollfenster und Genauigkeits-Bericht, auf allen Prozessorkernen
+- **Beste Kanalzahl:** Die fertige Spur bekommt die bessere Kanalzahl beider Fassungen; Stücke mit weniger Kanälen werden samplegenau hochgerechnet (Pseudo-5.1/7.1, holt bei Dolby-Surround-Stereo Center und Rückkanal heraus)
+- **Gleiche Sprache** in beiden Fassungen (z. B. alte und neue Synchro), **Ausgabe** als MKV, nur Tonspur oder beides, **Schnittlisten** (EDL/OTIO) und Einzelteile fürs Schnittprogramm, **Fanedit-Schnittliste**
+- **Kontrollfenster:** erklärt Tempo, Farben, dB und jeden Übergang; Übergänge verbinden, Teilen am Zeiger, „Speichern und später weitermachen“, Minimieren/Maximieren
+- **Aufgeräumtes Hauptfenster** ohne Bildlauf (ab 1366×768), Protokoll als eigenes Fenster (öffnet sich bei Hinweisen von selbst), seltene Einstellungen im Fenster „Einstellungen …“
+- **Behoben:** Abbruch „Can't write packet with unknown timestamp“ bei XviD/DivX-Videos (AVI); automatische Untertitel ohne Geräuschzeilen wie „(upbeat music)“
+
 ## Neu in 2.1
 
 - **Name suchen:** Neben dem Dateinamen sucht ein Knopf passende Namen bei TMDB (eigener, kostenloser Schlüssel), Wikipedia (Deutsch und Englisch) und TVmaze; fernsehserien.de öffnet sich zum Nachschauen im Browser. Folgen werden über den Titel gefunden, auch wenn die Nummerierung abweicht (S2003E02 / S01E02 / P01E02)
@@ -52,7 +63,9 @@ DubSync findet die Unterschiede selbst, schneidet die Tonspur passend zurecht, f
 - **Lautstärke** der eingefügten Stellen wird angeglichen (EBU R128)
 - **Prüf-Fenster:** Prüfpunkte entscheiden, jeden Übergang anhören und verschieben – mit Standbildern beider Fassungen nebeneinander
 - **Alle gängigen Formate** lesen (MKV, MP4, AVI, M2TS, TS …; AC3, E-AC3, DTS, DTS-HD, TrueHD, AAC, MP3, FLAC …)
-- **Ausgabe** als FLAC, AC3, E-AC3, DTS, AAC, Opus, MP3 oder WAV – in Stereo, 5.1 oder 7.1 – oder als fertige **MKV**
+- **Ausgabe** als FLAC, AC3, E-AC3, DTS, AAC, Opus, MP3 oder WAV – in Stereo, 5.1 oder 7.1 (bei Bedarf hochgerechnet) – als fertige **MKV**, nur Tonspur oder beides
+- **Fan-Cut** *(neu in 2.2)*: fehlende Szenen mit Bild und Ton in eine komplette Hauptfassung einsetzen (Smart-Cut, Crop-Fenster, Farb- und HDR-Angleich)
+- **Schwankendes Tempo** *(neu in 2.2)* von TV- und VHS-Aufnahmen wird als Tempo-Kurve ausgeglichen
 - **Forced-Untertitel** für die eingefügten Stellen: aus vorhandenen Untertiteln oder automatisch erkannt und übersetzt (offline oder mit DeepL)
 - **Untertitel der kurzen Fassung** auf die lange Fassung übertragen
 - **Ganze Staffeln** automatisch zuordnen (S01E02, 1x02, „Folge 2“) und nacheinander abarbeiten
@@ -80,7 +93,7 @@ Ausführliche Anleitung: [LIESMICH.txt](LIESMICH.txt)
 
 ## Fehler melden
 
-1. Haken **Debug-Modus** setzen und den Auftrag wiederholen
+1. Haken **Debug-Modus** setzen (Protokoll-Fenster oder „Einstellungen …“) und den Auftrag wiederholen
 2. Menü **Hilfe → Fehlerbericht erstellen** (Benutzername und persönliche Ordner werden automatisch entfernt)
 3. Ein **[Issue eröffnen](https://github.com/xXMoMoHXx/DubSync/issues)** und die ZIP anhängen – mit Angabe der Formate und der Stelle im Film
 

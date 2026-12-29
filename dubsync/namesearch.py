@@ -185,6 +185,15 @@ def parse_release(name, groups=None):
         # Gruppe nur, wenn davor Kennzeichen stehen (sonst ist z. B. „Vakuum-WC“ ein Folgentitel)
         out["group"] = gm.group(1)
         tagtxt_end = gm.start()
+    # Klammer mit Jahr und weiteren Angaben, z. B. „(Thriller USA, KAN 1989)“: nur das Jahr zählt,
+    # Genre/Land u. Ä. gehören nicht in den Titel
+    br_year = None
+    for bm in list(re.finditer(r"[(\[]([^()\[\]]*?(?<![0-9])((?:19|20)\d{2})(?![0-9])[^()\[\]]*)[)\]]", base)):
+        inner = bm.group(1).strip()
+        if inner != bm.group(2):
+            br_year = br_year or int(bm.group(2))
+            base = (base[:bm.start()] + " " + bm.group(2) + " " + base[bm.end():]).strip()
+            break
     m = None
     for i, rx in enumerate(EP_RX):
         m = rx.search(base)
@@ -288,7 +297,7 @@ def default_base(ref_name, adj_name=""):
     code = (m["code"] or "").upper()
     sep = "." if ref_base.count(".") >= ref_base.count(" ") else " "
     return build_name(m["title"], m["year"], code, m["ep_title"], pr["tags"], pr["group"], sep=sep,
-                      umlauts=False, year_brackets=False, movie=not code)
+                      umlauts=False, year_brackets=True, movie=not code)
 
 
 # ---------------------------------------------------------------------------

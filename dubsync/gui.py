@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
-from . import ff, output as O, speech as SP, translate as TR, branding as B, tray as TRAY, theme as TH
+from . import ff, output as O, speech as SP, translate as TR, branding as B, tray as TRAY, theme as TH, scrollframe as SF, export as EXP
 from .pipeline import Job, run_job
 
 from .version import VERSION
@@ -27,7 +27,8 @@ MEDIA_TYPES = [
                                 "*.aiff *.aif *.ape *.wv *.tta *.mpa"),
     ("Alle Dateien", "*.*"),
 ]
-CHANNEL_CHOICES = {"Wie anzupassende Spur": "auto", "Stereo (2.0)": "stereo", "5.1": "5.1", "7.1": "7.1",
+CHANNEL_CHOICES = {"Automatisch – beste der beiden (Pseudo-Hochrechnung)": "best",
+                   "Wie anzupassende Spur (kein Hochrechnen)": "auto", "Stereo (2.0)": "stereo", "5.1": "5.1", "7.1": "7.1",
                    "Mono": "mono"}
 SR_CHOICES = {"Automatisch": 0, "48000 Hz": 48000, "44100 Hz": 44100, "96000 Hz": 96000}
 PLEASE = "— bitte wählen —"
@@ -171,8 +172,7 @@ class App(tk.Tk):
         super().__init__()
         self.title(B.title())
         B.set_icon(self)
-        self.geometry("1060x980")
-        self.minsize(900, 700)
+        SF.fit_window(self, 1100, 700, 860, 480)
         TH.init_fonts(self)
         mode0 = _early_setting("theme_mode", "light")
         self.theme_mode = tk.StringVar(value=next((k for k, v in TH.MODES.items() if v == mode0), "Hell"))
@@ -203,6 +203,10 @@ class App(tk.Tk):
         self._build()
         self._load_settings()
         self._update_default_choices()
+        self.after_idle(self._fit_main)
+        # Inhalt ändert seine Höhe (z. B. Zeile eingeblendet): Fenster wachsen lassen, sonst Bildlaufleiste
+        for w in (self._sf.inner, self.nb):
+            w.bind("<Configure>", lambda e: self.after_idle(self._grow), add="+")
         self._install_context_menu()
         self.tray = TRAY.Tray(self._restore, self._quit)
         self._tray_hint = False
@@ -221,6 +225,9 @@ class App(tk.Tk):
         m.add_command(label="Staffel / Ordner hinzufügen …", command=self._add_season)
         m.add_separator()
         m.add_command(label="Fertige Datei prüfen und reparieren …", command=self._check_file)
+        m.add_separator()
+        m.add_command(label="Einstellungen …", command=self._settings_dialog)
+        m.add_command(label="Protokoll anzeigen", command=self._show_log)
         m.add_separator()
         m.add_command(label="Beenden", command=self._quit)
         mb.add_cascade(label="Datei", menu=m)
@@ -395,7 +402,7 @@ class App(tk.Tk):
                     out_dir=self.out_dir.get() or os.path.dirname(pa)))
                 if job is None:
                     break
-                iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+                iid = self.tree.insert("", "end", values=(job.label(), "Fan-Cut (MKV)" if job.fancut else job.fmt, "wartet"))
                 self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
                 added += 1
         finally:
@@ -493,8 +500,8 @@ class App(tk.Tk):
             return
         files = []
         if j:
-            from .pipeline import safe_name, default_name
-            stem = safe_name(j.out_name) or default_name(j.en_path, j.adj_lang, j.de_path)
+            from .pipeline import out_stem
+            stem = out_stem(j)
             for suf in ("_Debug.log", "_Bericht.html", ".dubsync.json"):
                 files.append(os.path.join(j.out_dir, stem + suf))
         try:
@@ -515,12 +522,16 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ UI
     def _build(self):
-        outer = ttk.Frame(self, padding=8)
+        # Alles passt ab etwa 1366×768 ohne Bildlauf; die Bildlaufleiste erscheint nur noch im Notfall
+        # (sehr kleiner Bildschirm oder sehr große Schrift)
+        self._sf = SF.ScrollFrame(self)
+        self._sf.pack(fill="both", expand=True)
+        outer = ttk.Frame(self._sf.inner, padding=(8, 6, 8, 6))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
 
         # Quellen
-        src = ttk.LabelFrame(outer, text=" 1. Quellen ", padding=8)
+        src = ttk.LabelFrame(outer, text=" 1. Quellen ", padding=(8, 4, 8, 6))
         src.grid(row=0, column=0, sticky="ew")
         src.columnconfigure(1, weight=1)
         self.en_path = tk.StringVar()
@@ -528,41 +539,51 @@ class App(tk.Tk):
         lang_names = [l[0] for l in TR.LANGS]
         self.ref_lang = tk.StringVar(value="Englisch")
         self.adj_lang = tk.StringVar(value="Deutsch")
-        ttk.Label(src, text="Referenz-Fassung\n(bestimmt Länge und Bild):").grid(row=0, column=0, sticky="w")
-        ttk.Entry(src, textvariable=self.en_path).grid(row=0, column=1, sticky="ew", padx=4)
-        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("en")).grid(row=0, column=2)
-        ttk.Label(src, text="  Sprache:").grid(row=0, column=3)
+        self.mode = tk.StringVar(value="dub")        # dub | fancut
+        mf = ttk.Frame(src)
+        mf.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Label(mf, text="Modus:", font="DSNormalBold").pack(side="left")
+        ttk.Radiobutton(mf, text="Dubben (Tonspur anpassen)", value="dub", variable=self.mode,
+                        command=self._mode_changed).pack(side="left", padx=(8, 0))
+        ttk.Radiobutton(mf, text="Fan-Cut (fehlende Szenen mit Bild einsetzen)", value="fancut",
+                        variable=self.mode, command=self._mode_changed).pack(side="left", padx=(12, 0))
+        self.lbl_en = ttk.Label(src, text="Referenz-Fassung (bestimmt Länge und Bild):")
+        self.lbl_en.grid(row=1, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.en_path).grid(row=1, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("en")).grid(row=1, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=1, column=3)
         cb = ttk.Combobox(src, textvariable=self.ref_lang, values=lang_names, state="readonly", width=14)
-        cb.grid(row=0, column=4)
+        cb.grid(row=1, column=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
-        ttk.Label(src, text="Tonspur:").grid(row=1, column=0, sticky="e")
+        ttk.Label(src, text="Tonspur:").grid(row=2, column=0, sticky="e")
         self.en_track = ttk.Combobox(src, state="readonly")
-        self.en_track.grid(row=1, column=1, columnspan=4, sticky="ew", padx=4, pady=(2, 8))
-        ttk.Label(src, text="Anzupassende Fassung\n(kürzer / andere Schnittfassung):").grid(row=2, column=0, sticky="w")
-        ttk.Entry(src, textvariable=self.de_path).grid(row=2, column=1, sticky="ew", padx=4)
-        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("de")).grid(row=2, column=2)
-        ttk.Label(src, text="  Sprache:").grid(row=2, column=3)
+        self.en_track.grid(row=2, column=1, columnspan=4, sticky="ew", padx=4, pady=(2, 6))
+        self.lbl_de = ttk.Label(src, text="Anzupassende Fassung (kürzer / andere Schnittfassung):")
+        self.lbl_de.grid(row=3, column=0, sticky="w")
+        ttk.Entry(src, textvariable=self.de_path).grid(row=3, column=1, sticky="ew", padx=4)
+        ttk.Button(src, text="Durchsuchen …", command=lambda: self._pick("de")).grid(row=3, column=2)
+        ttk.Label(src, text="  Sprache:").grid(row=3, column=3)
         cb = ttk.Combobox(src, textvariable=self.adj_lang, values=lang_names, state="readonly", width=14)
-        cb.grid(row=2, column=4)
+        cb.grid(row=3, column=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self._langs_sel_changed())
-        ttk.Label(src, text="Tonspur:").grid(row=3, column=0, sticky="e")
+        ttk.Label(src, text="Tonspur:").grid(row=4, column=0, sticky="e")
         self.de_track = ttk.Combobox(src, state="readonly")
-        self.de_track.grid(row=3, column=1, columnspan=2, sticky="ew", padx=4, pady=2)
-        ttk.Button(src, text="Weitere Spuren …", command=self._pick_extra).grid(row=3, column=3, columnspan=2,
+        self.de_track.grid(row=4, column=1, columnspan=2, sticky="ew", padx=4, pady=2)
+        ttk.Button(src, text="Weitere Spuren …", command=self._pick_extra).grid(row=4, column=3, columnspan=2,
                                                                                sticky="ew", padx=(4, 0))
-        self.src_info = ttk.Label(src, text="", style="Hint.TLabel")
-        self.src_info.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        self.src_info = ttk.Label(src, text="", style="Hint.TLabel", wraplength=480, justify="right")
+        self.src_info.grid(row=0, column=1, columnspan=4, sticky="e", pady=(0, 4))
 
         # Ausgabe
         self.nb = ttk.Notebook(outer)
-        self.nb.grid(row=1, column=0, sticky="ew", pady=6)
-        out = ttk.Frame(self.nb, padding=8)
+        self.nb.grid(row=1, column=0, sticky="ew", pady=4)
+        out = ttk.Frame(self.nb, padding=(8, 6))
         self.nb.add(out, text="  2. Ausgabe  ")
         for c in (1, 3):
             out.columnconfigure(c, weight=1)
         self.fmt = tk.StringVar(value=PLEASE)
         self.bitrate = tk.StringVar(value="Automatisch")
-        self.channels = tk.StringVar(value="Wie anzupassende Spur")
+        self.channels = tk.StringVar(value=list(CHANNEL_CHOICES)[0])
         self.srate = tk.StringVar(value="Automatisch")
         ttk.Label(out, text="Zielformat:").grid(row=0, column=0, sticky="w")
         cb = ttk.Combobox(out, textvariable=self.fmt, values=O.FORMAT_NAMES, state="readonly")
@@ -571,189 +592,167 @@ class App(tk.Tk):
         ttk.Label(out, text="Bitrate:").grid(row=0, column=2, sticky="w", padx=(12, 0))
         self.br_cb = ttk.Combobox(out, textvariable=self.bitrate, values=["Automatisch"], state="readonly")
         self.br_cb.grid(row=0, column=3, sticky="ew", padx=4)
-        ttk.Label(out, text="Kanäle:").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(out, text="Kanäle:").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Combobox(out, textvariable=self.channels, values=list(CHANNEL_CHOICES), state="readonly") \
             .grid(row=1, column=1, sticky="ew", padx=4)
         ttk.Label(out, text="Abtastrate:").grid(row=1, column=2, sticky="w", padx=(12, 0))
         ttk.Combobox(out, textvariable=self.srate, values=list(SR_CHOICES), state="readonly") \
             .grid(row=1, column=3, sticky="ew", padx=4)
 
-        self.mux = tk.BooleanVar(value=True)
+        self.mux = tk.BooleanVar(value=True)          # MKV mit Video (auch bei „Beides“)
+        self.out_mode = tk.StringVar(value="mkv")      # mkv | audio | both
         self.keep_orig = tk.BooleanVar(value=True)
         self.default_track = tk.StringVar()
         self.track_title = tk.StringVar(value="")
         self.out_name = tk.StringVar()
         self.video_path = tk.StringVar()
-        ttk.Checkbutton(out, text="Ergebnis als MKV mit Video ausgeben", variable=self.mux) \
-            .grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        om = ttk.Frame(out)
+        om.grid(row=2, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        ttk.Label(om, text="Ausgabe:").pack(side="left")
+        for val, txt in (("mkv", "MKV mit Video"), ("audio", "Nur Tonspur"), ("both", "Beides")):
+            ttk.Radiobutton(om, text=txt, value=val, variable=self.out_mode,
+                            command=lambda: self.mux.set(self.out_mode.get() != "audio")) \
+                .pack(side="left", padx=(6, 0))
         ttk.Checkbutton(out, text="Original-Ton und -Untertitel behalten", variable=self.keep_orig,
                         command=self._update_default_choices) \
-            .grid(row=2, column=2, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Label(out, text="Video aus:").grid(row=3, column=0, sticky="w")
+            .grid(row=2, column=2, columnspan=2, sticky="w", pady=(3, 0))
+        ttk.Label(out, text="Video aus:").grid(row=3, column=0, sticky="w", pady=(3, 0))
         vf = ttk.Frame(out)
-        vf.grid(row=3, column=1, columnspan=3, sticky="ew")
+        vf.grid(row=3, column=1, columnspan=3, sticky="ew", pady=(3, 0))
         vf.columnconfigure(0, weight=1)
         ttk.Entry(vf, textvariable=self.video_path).grid(row=0, column=0, sticky="ew", padx=4)
         ttk.Button(vf, text="Andere Datei …", command=lambda: self._pick("video")).grid(row=0, column=1)
         ttk.Label(vf, text="(leer = Referenz-Fassung)", style="Hint.TLabel").grid(row=0, column=2, padx=4)
-        ttk.Label(out, text="Name der neuen Spur\n(leer = automatisch):").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(out, text="Name der neuen Spur:").grid(row=4, column=0, sticky="w", pady=(3, 0))
         te = ttk.Entry(out, textvariable=self.track_title)
-        te.grid(row=4, column=1, sticky="ew", padx=4, pady=(4, 0))
+        te.grid(row=4, column=1, sticky="ew", padx=4, pady=(3, 0))
         self.track_title.trace_add("write", lambda *a: self._update_default_choices())
-        ttk.Label(out, text="Haupt-Tonspur\n(Standard im Player):").grid(row=4, column=2, sticky="w",
-                                                                         padx=(12, 0), pady=(4, 0))
+        ttk.Label(out, text="Haupt-Tonspur:").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=(3, 0))
         self.default_cb = ttk.Combobox(out, textvariable=self.default_track, state="readonly")
-        self.default_cb.grid(row=4, column=3, sticky="ew", padx=4, pady=(4, 0))
-        ttk.Label(out, text="Dateiname:").grid(row=6, column=0, sticky="w", pady=(6, 0))
+        self.default_cb.grid(row=4, column=3, sticky="ew", padx=4, pady=(3, 0))
+        self.out_dir = tk.StringVar()
+        ttk.Label(out, text="Zielordner:").grid(row=5, column=0, sticky="w", pady=(3, 0))
+        of = ttk.Frame(out)
+        of.grid(row=5, column=1, columnspan=3, sticky="ew", pady=(3, 0))
+        of.columnconfigure(0, weight=1)
+        ttk.Entry(of, textvariable=self.out_dir).grid(row=0, column=0, sticky="ew", padx=4)
+        ttk.Button(of, text="Durchsuchen …", command=self._pick_dir).grid(row=0, column=1)
+        ttk.Label(out, text="Dateiname:").grid(row=6, column=0, sticky="w", pady=(3, 0))
         nf = ttk.Frame(out)
-        nf.grid(row=6, column=1, columnspan=3, sticky="ew", pady=(6, 0))
+        nf.grid(row=6, column=1, columnspan=3, sticky="ew", pady=(3, 0))
         nf.columnconfigure(0, weight=1)
         ttk.Entry(nf, textvariable=self.out_name).grid(row=0, column=0, sticky="ew", padx=4)
         ttk.Button(nf, text="Name suchen …", command=self._name_search).grid(row=0, column=1, padx=(0, 4))
-        ttk.Label(nf, text="(ohne Endung – .mkv usw. kommt automatisch)", style="Hint.TLabel") \
-            .grid(row=0, column=2, padx=4)
+        self.mkv_lbl = ttk.Label(nf, text="(ohne Endung)", style="Hint.TLabel")
+        self.mkv_lbl.grid(row=0, column=2, padx=4)
         self.mkv_title = tk.StringVar(value="")
         self.mkv_ids = ()
         self.name_settings = {}
         self.name_states = {}      # (Referenz, anzupassende Datei) → Zustand des Namensfensters
-        self.mkv_lbl = ttk.Label(nf, text="", style="Hint.TLabel")
-        self.mkv_lbl.grid(row=1, column=0, columnspan=3, sticky="w", padx=4)
-        self.out_dir = tk.StringVar()
-        ttk.Label(out, text="Zielordner:").grid(row=5, column=0, sticky="w", pady=(6, 0))
-        of = ttk.Frame(out)
-        of.grid(row=5, column=1, columnspan=3, sticky="ew", pady=(6, 0))
-        of.columnconfigure(0, weight=1)
-        ttk.Entry(of, textvariable=self.out_dir).grid(row=0, column=0, sticky="ew", padx=4)
-        ttk.Button(of, text="Durchsuchen …", command=self._pick_dir).grid(row=0, column=1)
 
         # Optionen
-        opt = ttk.Frame(self.nb, padding=8)
+        opt = ttk.Frame(self.nb, padding=(8, 6))
         self.nb.add(opt, text="  3. Optionen  ")
-        spf = ttk.Frame(self.nb, padding=8)
+        self._opt_tab = opt
+        spf = ttk.Frame(self.nb, padding=(8, 6))
         self.nb.add(spf, text="  4. Sprache & Untertitel  ")
+        self._sp_tab = spf
         self._build_speech_tab(spf)
+        fcf = ttk.Frame(self.nb, padding=(8, 6))
+        self.nb.add(fcf, text="  Fan-Cut  ")
+        self._fc_tab = fcf
         opt.columnconfigure(1, weight=1)
         self.loud = tk.BooleanVar(value=True)
         self.extra_db = tk.DoubleVar(value=0.0)
         self.tempo = tk.BooleanVar(value=True)
         self.keep_pitch = tk.BooleanVar(value=False)
         self.chapters = tk.BooleanVar(value=True)
-        self.previews = tk.BooleanVar(value=True)
+        self.previews = tk.BooleanVar(value=True)     # fest: Hörproben und Bericht immer
         self.review_var = tk.BooleanVar(value=True)
-        self.xfade = tk.IntVar(value=20)
-        self.maxshift = tk.IntVar(value=15)
-        r = 0
+        self.xfade = tk.IntVar(value=20)              # fest
+        self.maxshift = tk.IntVar(value=15)           # fest
+        self.max_prec = tk.BooleanVar(value=False)
+        self.upmix = tk.BooleanVar(value=True)        # fest: weniger Kanäle werden immer hochgerechnet
+        self.sensitivity = tk.StringVar(value=list(SENS_MODES)[0])     # fest
         f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(f, text="Lautstärke der eingefügten Stellen an die angepasste Spur angleichen (EBU R128)",
+        f.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        ttk.Checkbutton(f, variable=self.max_prec).pack(side="left")
+        lb = ttk.Label(f, text="Maximale Genauigkeit (sehr langsam)", font="DSNormalBold", cursor="hand2")
+        lb.pack(side="left")
+        lb.bind("<Button-1>", lambda e: self.max_prec.set(not self.max_prec.get()))
+        ttk.Label(f, text="  – viel dichter messen, jedes Stück nachmessen und nachbessern "
+                          "(etwa 3- bis 10-mal so lange)", style="Hint.TLabel").pack(side="left")
+        f = ttk.Frame(opt)
+        f.grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(f, text="Lautstärke der eingefügten Stellen angleichen (EBU R128)",
                         variable=self.loud).pack(side="left")
         ttk.Label(f, text="   zusätzlich:").pack(side="left")
         ttk.Spinbox(f, from_=-12, to=12, increment=0.5, width=5, textvariable=self.extra_db).pack(side="left")
         ttk.Label(f, text="dB").pack(side="left")
-        r += 1
         f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(f, text="Tempo automatisch erkennen und angleichen (PAL u. a.)",
+        f.grid(row=2, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(f, text="Tempo automatisch erkennen und angleichen (PAL, freies und schwankendes Tempo)",
                         variable=self.tempo).pack(side="left")
-        ttk.Checkbutton(f, text="dabei Tonhöhe unverändert lassen (sonst wird sie korrigiert)",
-                        variable=self.keep_pitch).pack(side="left", padx=12)
-        r += 1
+        ttk.Checkbutton(f, text="dabei Tonhöhe unverändert lassen", variable=self.keep_pitch) \
+            .pack(side="left", padx=12)
         f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(f, text="Kapitelmarken an den eingefügten Stellen", variable=self.chapters).pack(side="left")
+        f.grid(row=3, column=0, columnspan=2, sticky="w", pady=2)
         ttk.Checkbutton(f, text="Vor dem Schreiben prüfen (Kontrollfenster mit Player und Timeline)",
-                        variable=self.review_var).pack(side="left", padx=12)
-        ttk.Checkbutton(f, text="Hörproben der Übergänge + Bericht", variable=self.previews).pack(side="left", padx=12)
-        r += 1
-        f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(2, 0))
-        ttk.Label(f, text="Überblendung an Schnitten:").pack(side="left")
-        ttk.Spinbox(f, from_=0, to=200, increment=5, width=5, textvariable=self.xfade).pack(side="left")
-        ttk.Label(f, text="ms      Max. Versatz-Suche:").pack(side="left")
-        ttk.Spinbox(f, from_=2, to=120, increment=1, width=5, textvariable=self.maxshift).pack(side="left")
-        ttk.Label(f, text="Minuten").pack(side="left")
-        r += 1
+                        variable=self.review_var).pack(side="left")
+        ttk.Checkbutton(f, text="Kapitelmarken an den eingefügten Stellen", variable=self.chapters) \
+            .pack(side="left", padx=12)
         self.reorder = tk.BooleanVar(value=True)
         self.detect_err = tk.BooleanVar(value=True)
         self.err_mode = tk.StringVar(value=list(ERR_MODES)[0])
         f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(f, text="Umgestellte Szenen erkennen (im ganzen Film suchen)",
-                        variable=self.reorder).pack(side="left")
+        f.grid(row=4, column=0, columnspan=2, sticky="w", pady=2)
+        self._w_reorder = ttk.Checkbutton(f, text="Umgestellte Szenen erkennen (im ganzen Film suchen)",
+                                          variable=self.reorder)
+        self._w_reorder.pack(side="left")
         ttk.Checkbutton(f, text="Empfangsfehler suchen (fragt beim Start: TV-Aufnahme?), dann:",
                         variable=self.detect_err).pack(side="left", padx=(16, 4))
         ttk.Combobox(f, textvariable=self.err_mode, values=list(ERR_MODES), state="readonly", width=34) \
             .pack(side="left")
-        r += 1
         self.video_match = tk.BooleanVar(value=True)
         self.video_hw = tk.BooleanVar(value=True)
         f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        f.grid(row=5, column=0, columnspan=2, sticky="w", pady=2)
         ttk.Checkbutton(f, text="Bildabgleich (wenn beide Dateien ein Video haben – findet Schnitte auch in "
                                 "Dialogszenen)", variable=self.video_match).pack(side="left")
-        ttk.Checkbutton(f, text="Grafikkarte zum Dekodieren nutzen", variable=self.video_hw) \
-            .pack(side="left", padx=(16, 0))
-        r += 1
-        self.sensitivity = tk.StringVar(value=list(SENS_MODES)[0])
-        f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Label(f, text="Empfindlichkeit:").pack(side="left")
-        ttk.Combobox(f, textvariable=self.sensitivity, values=list(SENS_MODES), state="readonly", width=58) \
-            .pack(side="left", padx=(6, 0))
-        r += 1
+        ttk.Label(opt, text="Weitere Einstellungen (Schlüssel, Darstellung, Rechenleistung, Schnittlisten, "
+                            "Debug-Modus): Knopf „Einstellungen …“ unten bzw. Menü Datei.", style="Hint.TLabel") \
+            .grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        # in den Einstellungen-Fenster (werden dort angezeigt, Werte leben hier)
         self.close_mode = tk.StringVar(value=list(CLOSE_MODES)[0])
-        f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Label(f, text="Beim Schließen (X):").pack(side="left")
-        ttk.Combobox(f, textvariable=self.close_mode, values=list(CLOSE_MODES), state="readonly", width=44) \
-            .pack(side="left", padx=(6, 0))
-        ttk.Label(f, text="   Darstellung:").pack(side="left")
-        cb = ttk.Combobox(f, textvariable=self.theme_mode, values=list(TH.MODES), state="readonly", width=12)
-        cb.pack(side="left", padx=(6, 0))
-        cb.bind("<<ComboboxSelected>>", lambda e: self._set_theme())
-        ttk.Label(f, text="  Schrift: Strg + / Strg − / Strg 0", style="Hint.TLabel").pack(side="left")
-        r += 1
         self.tmdb_key = tk.StringVar()
         self.custom_tags = tk.StringVar()
-        f = ttk.Frame(opt)
-        f.grid(row=r, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        f.columnconfigure(1, weight=1)
-        ttk.Label(f, text="TMDB-Schlüssel (für „Name suchen“):").grid(row=0, column=0, sticky="w")
-        self.tmdb_entry = ttk.Entry(f, textvariable=self.tmdb_key, show="•")
-        self.tmdb_entry.grid(row=0, column=1, sticky="ew", padx=4)
-        self.show_tmdb = tk.BooleanVar(value=False)
-        ttk.Checkbutton(f, text="anzeigen", variable=self.show_tmdb,
-                        command=lambda: self.tmdb_entry.config(show="" if self.show_tmdb.get() else "•")) \
-            .grid(row=0, column=2)
-        ttk.Button(f, text="Kostenlosen Schlüssel holen …",
-                   command=lambda: __import__("webbrowser").open("https://www.themoviedb.org/settings/api")) \
-            .grid(row=0, column=3, padx=4)
-        ttk.Label(f, text="Eigene Kennzeichen (mit Komma getrennt):").grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Entry(f, textvariable=self.custom_tags).grid(row=1, column=1, columnspan=3, sticky="ew", padx=4,
-                                                         pady=(4, 0))
+        self.parts_mode = tk.StringVar(value=EXP.PART_MODES["none"])
+        self.fanedit = tk.BooleanVar(value=False)
+        self.debug = tk.BooleanVar(value=False)
+        self._build_fancut_tab(fcf)
 
         # Warteschlange
-        qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=8)
-        qf.grid(row=3, column=0, sticky="nsew", pady=(0, 6))
+        qf = ttk.LabelFrame(outer, text=" 5. Warteschlange ", padding=(8, 4, 8, 6))
+        qf.grid(row=3, column=0, sticky="nsew", pady=(0, 4))
         outer.rowconfigure(3, weight=1)
         qf.columnconfigure(0, weight=1)
         qf.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(qf, columns=("job", "fmt", "status"), show="headings", height=4)
+        self.tree = ttk.Treeview(qf, columns=("job", "fmt", "status"), show="headings", height=3)
         self.tree.heading("job", text="Auftrag")
         self.tree.heading("fmt", text="Format")
         self.tree.heading("status", text="Status")
         self.tree.column("job", width=430, stretch=True)
-        self.tree.column("fmt", width=190, stretch=False)
+        self.tree.column("fmt", width=170, stretch=False)
         self.tree.column("status", width=150, stretch=False)
         self.tree.grid(row=0, column=0, sticky="nsew")
         self.tree.bind("<Double-1>", lambda e: self._open_report())
         bf = ttk.Frame(qf)
-        bf.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        for txt, cmd in (("Hinzufügen", self._add), ("Entfernen", self._remove), ("Bericht öffnen", self._open_report),
-                         ("Ordner öffnen", self._open_folder)):
-            ttk.Button(bf, text=txt, command=cmd, width=16).pack(side="left", padx=(0, 6))
+        bf.grid(row=0, column=1, sticky="n", padx=(6, 0))
+        for k, (txt, cmd) in enumerate((("Hinzufügen", self._add), ("Entfernen", self._remove),
+                                        ("Bericht öffnen", self._open_report), ("Ordner öffnen", self._open_folder))):
+            ttk.Button(bf, text=txt, command=cmd, width=15).grid(row=k // 2, column=k % 2, padx=(0, 4), pady=(0, 3))
 
-        # Start / Fortschritt / Protokoll
+        # Start / Fortschritt
         pf = ttk.Frame(outer)
         pf.grid(row=4, column=0, sticky="ew")
         pf.columnconfigure(1, weight=1)
@@ -766,31 +765,50 @@ class App(tk.Tk):
         self.pbar_total = ttk.Progressbar(pf, maximum=1000)
         self.pbar_total.grid(row=1, column=1, sticky="ew", padx=8)
         self.status = ttk.Label(pf, text="Aktueller Schritt: –")
-        self.status.grid(row=2, column=1, sticky="w", padx=8, pady=(4, 0))
+        self.status.grid(row=2, column=1, sticky="w", padx=8, pady=(2, 0))
         self.pbar = ttk.Progressbar(pf, maximum=1000)
         self.pbar.grid(row=3, column=1, sticky="ew", padx=8)
-        df = ttk.Frame(outer)
-        df.grid(row=5, column=0, sticky="ew", pady=(6, 0))
-        self.debug = tk.BooleanVar(value=False)
-        ttk.Label(df, text="Protokoll:").pack(side="left")
-        ttk.Checkbutton(df, text="Debug-Modus (zeigt jeden Arbeitsschritt im Detail und speichert "
-                                 "<Name>_Debug.log)", variable=self.debug,
-                        command=self._debug_toggled).pack(side="left", padx=8)
-        ttk.Button(df, text="Protokoll speichern …", command=self._save_log).pack(side="right")
-        ttk.Button(df, text="Anleitung", command=lambda: open_path(os.path.join(ff.app_dir(), "LIESMICH.txt"))) \
-            .pack(side="right", padx=4)
-        ttk.Button(df, text="Leeren", command=lambda: self.log_txt.delete("1.0", "end")).pack(side="right", padx=4)
-        lf = ttk.Frame(outer)
-        lf.grid(row=6, column=0, sticky="nsew", pady=(2, 0))
-        outer.rowconfigure(6, weight=1)
+        xf = ttk.Frame(pf)
+        xf.grid(row=0, column=3, rowspan=4, sticky="ns", padx=(6, 0))
+        self.log_btn = ttk.Button(xf, text="Protokoll anzeigen", command=self._show_log, width=18)
+        self.log_btn.pack(fill="x")
+        ttk.Button(xf, text="Einstellungen …", command=self._settings_dialog, width=18).pack(fill="x", pady=(3, 0))
+        self._build_log_window()
+        self._prog = None
+
+    # ------------------------------------------------------------------ Protokoll-Fenster
+    def _build_log_window(self):
+        """Protokoll in einem eigenen Fenster (verschiebbar, auch auf einen zweiten Bildschirm). Es öffnet sich von
+        selbst, sobald ein Hinweis oder Fehler kommt."""
+        w = tk.Toplevel(self)
+        w.withdraw()
+        w.title(f"{APP} – Protokoll")
+        try:
+            B.set_icon(w)
+        except Exception:       # noqa: BLE001
+            pass
+        SF.fit_window(w, 920, 520, 520, 300)
+        w.protocol("WM_DELETE_WINDOW", self._hide_log)
+        self._log_win = w
+        self._log_shown = False
+        top = ttk.Frame(w, padding=(8, 6, 8, 2))
+        top.pack(fill="x")
+        ttk.Checkbutton(top, text="Debug-Modus (jeden Arbeitsschritt zeigen, <Name>_Debug.log speichern)",
+                        variable=self.debug, command=self._debug_toggled).pack(side="left")
+        ttk.Button(top, text="Schließen", command=self._hide_log).pack(side="right")
+        ttk.Button(top, text="Speichern …", command=self._save_log).pack(side="right", padx=4)
+        ttk.Button(top, text="Leeren", command=lambda: self.log_txt.delete("1.0", "end")).pack(side="right")
+        lf = ttk.Frame(w, padding=(8, 2, 8, 8))
+        lf.pack(fill="both", expand=True)
         lf.columnconfigure(0, weight=1)
         lf.rowconfigure(0, weight=1)
-        self.log_txt = tk.Text(lf, height=8, wrap="word", font="DSMono")
+        self.log_txt = tk.Text(lf, height=20, wrap="word", font="DSMono")
         TH.style_text(self.log_txt)
         self.log_txt.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(lf, command=self.log_txt.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.log_txt.configure(yscrollcommand=sb.set)
+
         def _log_colors():
             self.log_txt.tag_configure("dbg", foreground=TH.c("log_dbg"))
             self.log_txt.tag_configure("warn", foreground=TH.c("log_warn"))
@@ -798,73 +816,409 @@ class App(tk.Tk):
         _log_colors()
         TH.on_change(_log_colors)
         self.log_txt.tag_configure("dbg", elide=True)
-        self._prog = None
+
+    def _show_log(self, auto=False):
+        w = self._log_win
+        if not self._log_shown:
+            w.deiconify()
+            if not getattr(self, "_log_placed", False):
+                self._log_placed = True
+                try:       # neben bzw. über das Hauptfenster, nicht darüber hinaus
+                    self.update_idletasks()
+                    sw, sh = SF.work_area(self)
+                    x = min(self.winfo_rootx() + 40, max(0, sw - w.winfo_width() - 10))
+                    y = min(self.winfo_rooty() + 80, max(0, sh - w.winfo_height() - 10))
+                    w.geometry(f"+{x}+{y}")
+                except tk.TclError:
+                    pass
+            try:
+                TH.title_bar(w)
+            except Exception:       # noqa: BLE001
+                pass
+            self._log_shown = True
+        if not auto:
+            w.lift()
+            w.focus_force()
+        else:
+            w.lift()
+        self.log_txt.see("end")
+        self.log_btn.config(text="Protokoll anzeigen")
+
+    def _hide_log(self):
+        self._log_win.withdraw()
+        self._log_shown = False
+
+    # ------------------------------------------------------------------ Einstellungen-Fenster
+    def _settings_dialog(self):
+        if getattr(self, "_set_win", None) is not None and self._set_win.winfo_exists():
+            self._set_win.deiconify()
+            self._set_win.lift()
+            return
+        d = tk.Toplevel(self)
+        self._set_win = d
+        d.title(f"{APP} – Einstellungen")
+        try:
+            B.set_icon(d)
+        except Exception:       # noqa: BLE001
+            pass
+        d.transient(self)
+        f = ttk.Frame(d, padding=10)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(1, weight=1)
+        r = 0
+
+        def head(txt):
+            nonlocal r
+            ttk.Label(f, text=txt, font="DSNormalBold").grid(row=r, column=0, columnspan=4, sticky="w",
+                                                             pady=(8 if r else 0, 2))
+            r += 1
+        head("Allgemein")
+        ttk.Label(f, text="Beim Schließen (X):").grid(row=r, column=0, sticky="w")
+        ttk.Combobox(f, textvariable=self.close_mode, values=list(CLOSE_MODES), state="readonly", width=44) \
+            .grid(row=r, column=1, columnspan=3, sticky="w", padx=4)
+        r += 1
+        ttk.Label(f, text="Darstellung:").grid(row=r, column=0, sticky="w", pady=(3, 0))
+        g = ttk.Frame(f)
+        g.grid(row=r, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        cb = ttk.Combobox(g, textvariable=self.theme_mode, values=list(TH.MODES), state="readonly", width=12)
+        cb.pack(side="left", padx=4)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._set_theme())
+        ttk.Label(g, text="  Schrift: Strg + / Strg − / Strg 0 (oder Menü Ansicht)", style="Hint.TLabel") \
+            .pack(side="left")
+        r += 1
+        head("Namen und Übersetzung")
+        ttk.Label(f, text="TMDB-Schlüssel (für „Name suchen“):").grid(row=r, column=0, sticky="w")
+        tmdb = ttk.Entry(f, textvariable=self.tmdb_key, show="•", width=40)
+        tmdb.grid(row=r, column=1, sticky="ew", padx=4)
+        v1 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text="anzeigen", variable=v1, command=lambda: tmdb.config(show="" if v1.get() else "•")) \
+            .grid(row=r, column=2)
+        ttk.Button(f, text="Kostenlosen Schlüssel holen …",
+                   command=lambda: webbrowser.open("https://www.themoviedb.org/settings/api")) \
+            .grid(row=r, column=3, padx=4)
+        r += 1
+        ttk.Label(f, text="Eigene Kennzeichen (mit Komma getrennt):").grid(row=r, column=0, sticky="w", pady=(3, 0))
+        ttk.Entry(f, textvariable=self.custom_tags).grid(row=r, column=1, columnspan=3, sticky="ew", padx=4,
+                                                         pady=(3, 0))
+        r += 1
+        ttk.Label(f, text="DeepL-Schlüssel (optional):").grid(row=r, column=0, sticky="w", pady=(3, 0))
+        dl = ttk.Entry(f, textvariable=self.deepl_key, show="•", width=40)
+        dl.grid(row=r, column=1, sticky="ew", padx=4, pady=(3, 0))
+        v2 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text="anzeigen", variable=v2, command=lambda: dl.config(show="" if v2.get() else "•")) \
+            .grid(row=r, column=2, pady=(3, 0))
+        ttk.Label(f, text="leer = kostenlose Offline-Übersetzung", style="Hint.TLabel") \
+            .grid(row=r, column=3, sticky="w", padx=4, pady=(3, 0))
+        r += 1
+        head("Rechenleistung")
+        ttk.Checkbutton(f, text="Grafikkarte zum Dekodieren der Videos nutzen (Bildabgleich)",
+                        variable=self.video_hw).grid(row=r, column=0, columnspan=4, sticky="w")
+        r += 1
+        ok = SP.whisper_available()
+        ttk.Label(f, text="Spracherkennung:").grid(row=r, column=0, sticky="w", pady=(3, 0))
+        g = ttk.Frame(f)
+        g.grid(row=r, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        ttk.Combobox(g, textvariable=self.wmodel, values=list(SP.MODELS), state="readonly", width=34) \
+            .pack(side="left", padx=4)
+        ttk.Label(g, text=("✓ Whisper installiert (Modell wird beim ersten Mal geladen: 0,5–3 GB)" if ok else
+                           "✗ Whisper nicht installiert – DubSync_starten.bat erneut ausführen."),
+                  style="Ok.TLabel" if ok else "Err.TLabel").pack(side="left")
+        r += 1
+        ttk.Label(f, text="Rechnen auf:").grid(row=r, column=0, sticky="w", pady=(3, 0))
+        g = ttk.Frame(f)
+        g.grid(row=r, column=1, columnspan=3, sticky="w", pady=(3, 0))
+        ttk.Combobox(g, textvariable=self.wdevice, values=list(SP.DEVICES), state="readonly", width=52) \
+            .pack(side="left", padx=4)
+        self.gpu_lbl = ttk.Label(g, textvariable=self.gpu_txt, style=self._gpu_style, wraplength=420)
+        self.gpu_lbl.pack(side="left")
+        r += 1
+        head("Nachbearbeiten im Schnittprogramm")
+        ttk.Label(f, text="Teile ausgeben:").grid(row=r, column=0, sticky="w")
+        ttk.Combobox(f, textvariable=self.parts_mode, values=list(EXP.PART_MODES.values()), state="readonly",
+                     width=58).grid(row=r, column=1, columnspan=3, sticky="w", padx=4)
+        r += 1
+        ttk.Label(f, text="Schnittliste (EDL/OTIO) mit Quelldatei und Zeiten jedes Stücks – für DaVinci Resolve, "
+                          "Premiere, Shotcut, Kdenlive.", style="Hint.TLabel") \
+            .grid(row=r, column=1, columnspan=3, sticky="w", padx=4)
+        r += 1
+        ttk.Checkbutton(f, text="Fanedit-Schnittliste: Bild der Referenz in der Schnittfolge der anzupassenden "
+                                "Fassung", variable=self.fanedit).grid(row=r, column=0, columnspan=4, sticky="w",
+                                                                       pady=(3, 0))
+        r += 1
+        head("Fehlersuche")
+        ttk.Checkbutton(f, text="Debug-Modus (zeigt jeden Arbeitsschritt im Protokoll und speichert "
+                                "<Name>_Debug.log)", variable=self.debug, command=self._debug_toggled) \
+            .grid(row=r, column=0, columnspan=4, sticky="w")
+        r += 1
+        bf = ttk.Frame(f)
+        bf.grid(row=r, column=0, columnspan=4, sticky="e", pady=(12, 0))
+
+        def close():
+            self._save_settings()
+            d.destroy()
+            self._set_win = None
+        ttk.Button(bf, text="Schließen", command=close, width=14).pack(side="right")
+        d.protocol("WM_DELETE_WINDOW", close)
+        d.bind("<Escape>", lambda e: close())
+        try:
+            TH.title_bar(d)
+        except Exception:       # noqa: BLE001
+            pass
+        d.update_idletasks()
+        try:
+            x = self.winfo_rootx() + max(0, (self.winfo_width() - d.winfo_reqwidth()) // 2)
+            y = self.winfo_rooty() + 40
+            sw, sh = SF.work_area(self)
+            d.geometry(f"+{max(0, min(x, sw - d.winfo_reqwidth()))}+{max(0, min(y, sh - d.winfo_reqheight()))}")
+        except tk.TclError:
+            pass
+
+    def _build_fancut_tab(self, f):
+        """Einstellungen für den Fan-Cut (Bild der eingesetzten Szenen, Kodierung)."""
+        from . import fancut as FC
+        self.fc_smart = tk.StringVar(value="smart")
+        self.fc_encoder = tk.StringVar(value=FC.ENCODERS["x264"])
+        self.fc_crf = tk.DoubleVar(value=18.0)
+        self.fc_preset = tk.StringVar(value="slow")
+        self.fc_res = tk.StringVar(value="wie Hauptfassung")
+        self.fc_full_deint = tk.BooleanVar(value=False)
+        self.fc_deint = tk.StringVar(value=FC.DEINT["auto"])
+        self.fc_fpsconv = tk.StringVar(value=FC.FPSCONV["drop"])
+        self.fc_frame = tk.StringVar(value="auto")      # auto | manual (von Hand im Crop-Fenster festgelegt)
+        self.fc_cl = tk.IntVar(value=0)
+        self.fc_ct = tk.IntVar(value=0)
+        self.fc_cr = tk.IntVar(value=0)
+        self.fc_cb = tk.IntVar(value=0)
+        self.fc_frame_review = tk.BooleanVar(value=True)
+        self.fc_color = tk.BooleanVar(value=True)
+        self.fc_bars = tk.BooleanVar(value=True)
+        self.fc_external = tk.BooleanVar(value=False)
+        self.fc_min_s = tk.DoubleVar(value=3.0)
+        f.columnconfigure(1, weight=1)
+        r = 0
+        g = ttk.Frame(f)
+        g.grid(row=r, column=0, columnspan=4, sticky="w")
+        ttk.Label(g, text="Schnitt:").pack(side="left")
+        ttk.Radiobutton(g, text="Smart-Cut (empfohlen: Hauptfassung unverändert kopieren, nur neue Stellen kodieren)",
+                        value="smart", variable=self.fc_smart, command=self._fc_enc_vis).pack(side="left", padx=(6, 0))
+        ttk.Radiobutton(g, text="Komplett neu kodieren", value="full", variable=self.fc_smart,
+                        command=self._fc_enc_vis).pack(side="left", padx=(12, 0))
+        r += 1
+        ef = ttk.Frame(f)
+        ef.grid(row=r, column=0, columnspan=4, sticky="w", pady=(3, 0))
+        self._fc_ef = ef
+        ttk.Label(ef, text="Kodierer:").pack(side="left")
+        ttk.Combobox(ef, textvariable=self.fc_encoder, values=list(FC.ENCODERS.values()), state="readonly",
+                     width=30).pack(side="left", padx=4)
+        ttk.Label(ef, text="CRF:").pack(side="left", padx=(6, 0))
+        ttk.Spinbox(ef, from_=10, to=35, increment=1, textvariable=self.fc_crf, width=4).pack(side="left", padx=4)
+        ttk.Label(ef, text="Tempo:").pack(side="left", padx=(6, 0))
+        ttk.Combobox(ef, textvariable=self.fc_preset, values=["ultrafast", "veryfast", "fast", "medium", "slow",
+                                                               "slower", "veryslow"], state="readonly", width=9) \
+            .pack(side="left", padx=4)
+        ttk.Label(ef, text="Auflösung:").pack(side="left", padx=(6, 0))
+        ttk.Combobox(ef, textvariable=self.fc_res, values=["wie Hauptfassung", "2160", "1080", "720", "576", "480"],
+                     state="readonly", width=15).pack(side="left", padx=4)
+        ttk.Checkbutton(ef, text="Halbbilder entfernen", variable=self.fc_full_deint).pack(side="left", padx=(6, 0))
+        r += 1
+        g = ttk.Frame(f)
+        g.grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(g, text="Eingesetzte Szenen – Halbbilder/Pulldown:").pack(side="left")
+        ttk.Combobox(g, textvariable=self.fc_deint, values=list(FC.DEINT.values()), state="readonly", width=28) \
+            .pack(side="left", padx=4)
+        ttk.Label(g, text="Bildrate angleichen:").pack(side="left", padx=(10, 0))
+        ttk.Combobox(g, textvariable=self.fc_fpsconv, values=list(FC.FPSCONV.values()), state="readonly",
+                     width=34).pack(side="left", padx=4)
+        r += 1
+        g = ttk.Frame(f)
+        g.grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(g, text="Ausschnitt:").pack(side="left")
+        self.fc_crop_btn = ttk.Button(g, text="Ausschnitt einstellen (Crop-Fenster) …", command=self._fc_crop_now)
+        self.fc_crop_btn.pack(side="left", padx=(6, 0))
+        ttk.Button(g, text="Automatisch", command=self._fc_crop_auto).pack(side="left", padx=(4, 0))
+        self.fc_crop_lbl = ttk.Label(g, text="", style="Hint.TLabel")
+        self.fc_crop_lbl.pack(side="left", padx=(8, 0))
+        r += 1
+        g = ttk.Frame(f)
+        g.grid(row=r, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ttk.Checkbutton(g, text="Im Lauf nochmal im Crop-Fenster prüfen (dann auch eigener Ausschnitt je Szene)",
+                        variable=self.fc_frame_review).pack(side="left")
+        r += 1
+        g = ttk.Frame(f)
+        g.grid(row=r, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ttk.Checkbutton(g, text="Farbe und Helligkeit angleichen", variable=self.fc_color).pack(side="left")
+        ttk.Checkbutton(g, text="Schwarze Balken der Hauptfassung übernehmen", variable=self.fc_bars) \
+            .pack(side="left", padx=(12, 0))
+        ttk.Label(g, text="    Einsätze kürzer als").pack(side="left")
+        ttk.Spinbox(g, from_=0, to=60, increment=0.5, textvariable=self.fc_min_s, width=5).pack(side="left", padx=4)
+        ttk.Label(g, text="s nicht automatisch einsetzen").pack(side="left")
+        r += 1
+        ttk.Checkbutton(f, text="Eingesetzte Szenen extern bearbeiten: DubSync speichert sie, "
+                                "wartet und übernimmt die bearbeiteten Dateien", variable=self.fc_external) \
+            .grid(row=r, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        r += 1
+        self.fc_hint = ttk.Label(f, text="", style="Hint.TLabel", wraplength=980, justify="left")
+        self.fc_hint.grid(row=r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        for v in (self.fc_frame, self.fc_cl, self.fc_ct, self.fc_cr, self.fc_cb):
+            v.trace_add("write", lambda *a: self._fc_crop_show())
+        self._fc_enc_vis()
+        self._fc_crop_show()
+        self._mode_changed()
+
+    def _fc_enc_vis(self):
+        if self.fc_smart.get() == "full":
+            self._fc_ef.grid()
+        else:
+            self._fc_ef.grid_remove()
+
+    def _fc_crop_show(self):
+        try:
+            if self.fc_frame.get() == "manual":
+                txt = (f"von Hand: oben {self.fc_ct.get()}, unten {self.fc_cb.get()}, links {self.fc_cl.get()}, "
+                       f"rechts {self.fc_cr.get()} Bildpunkte (gilt für alle Szenen)")
+            else:
+                txt = "automatisch (aus dem Bildvergleich mit der Hauptfassung)"
+            self.fc_crop_lbl.config(text=txt)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _fc_crop_auto(self):
+        self.fc_frame.set("auto")
+
+    def _fc_crop_now(self):
+        """Crop-Fenster schon vor dem Start: Ausschnitt für alle eingesetzten Szenen festlegen."""
+        en, de = self.en_path.get().strip(), self.de_path.get().strip()
+        if not (en and de and os.path.isfile(en) and os.path.isfile(de)):
+            messagebox.showinfo(APP, "Bitte zuerst oben die Ergänzung und die Hauptfassung wählen.", parent=self)
+            return
+        if not (self.en_info and self.en_info.get("video") and self.de_info and self.de_info.get("video")):
+            messagebox.showinfo(APP, "Für das Crop-Fenster brauchen beide Dateien ein Video.", parent=self)
+            return
+        from . import fancut as FC
+        crop = (self.fc_cl.get(), self.fc_ct.get(), self.fc_cr.get(), self.fc_cb.get()) \
+            if self.fc_frame.get() == "manual" else None
+        self.fc_crop_btn.config(state="disabled", text="Bilder werden geladen …")
+        self.config(cursor="watch")
+        box = {}
+
+        def work():
+            try:
+                box["ctx"] = FC.prestart_ctx(en, de, crop, self.fc_bars.get())[0]
+            except Exception as e:      # noqa: BLE001
+                box["err"] = e
+            self.msgs.put(("ui", lambda: self._fc_crop_open(box), threading.Event(), {}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fc_crop_open(self, box):
+        self.fc_crop_btn.config(state="normal", text="Ausschnitt einstellen (Crop-Fenster) …")
+        self.config(cursor="")
+        if "err" in box:
+            messagebox.showerror(APP, f"Crop-Fenster nicht möglich:\n{box['err']}", parent=self)
+            return
+        from . import framing
+        got = framing.run_framing(self, dict(ctx=box["ctx"]))
+        if not got:
+            return
+        L, T, R, B_ = got["crop"]
+        self.fc_cl.set(L)
+        self.fc_ct.set(T)
+        self.fc_cr.set(R)
+        self.fc_cb.set(B_)
+        self.fc_frame.set("manual")
+        self.fc_bars.set(bool(got.get("bars")))
+        self._save_settings()
+
+    def _mode_changed(self):
+        fan = self.mode.get() == "fancut"
+        if not hasattr(self, "lbl_en"):
+            return
+        if fan:
+            self.lbl_en.config(text="Ergänzung (liefert nur die fehlenden Szenen):")
+            self.lbl_de.config(text="Hauptfassung (wird komplett verwendet, Bild und Ton):")
+        else:
+            self.lbl_en.config(text="Referenz-Fassung (bestimmt Länge und Bild):")
+            self.lbl_de.config(text="Anzupassende Fassung (kürzer / andere Schnittfassung):")
+        if hasattr(self, "_auto_name"):
+            self._refresh_auto_name()
+        if hasattr(self, "src_info"):
+            self._update_info()
+        if hasattr(self, "fc_hint"):
+            self.fc_hint.config(text=(
+                "Hauptfassung bleibt komplett (Bild, alle Ton- und Untertitelspuren); fehlende Szenen kommen aus der "
+                "Ergänzung, nie doppelt. Ausgabe: MKV."))
+        # Was nur für einen Modus gilt, wird im anderen ausgeblendet
+        if not hasattr(self, "_dub_only"):
+            self._dub_only = []
+            out = self.nb.nametowidget(self.nb.tabs()[0])
+            for w in out.grid_slaves():
+                gi = w.grid_info()
+                row, col = int(gi["row"]), int(gi["column"])
+                if row in (0, 2, 3, 4) or (row == 1 and col >= 2):
+                    self._dub_only.append(w)
+            for w in self._sp_tab.grid_slaves():
+                if int(w.grid_info()["row"]) in (0, 5) or (int(w.grid_info()["row"]) == 5):
+                    self._dub_only.append(w)
+        for w in self._dub_only:
+            if fan:
+                w.grid_remove()
+            else:
+                w.grid()
+        try:
+            if fan:
+                self.nb.add(self._fc_tab, text="  Fan-Cut  ")
+            else:
+                if self.nb.select() == str(self._fc_tab):
+                    self.nb.select(0)
+                self.nb.hide(self._fc_tab)
+        except (AttributeError, tk.TclError):
+            pass
 
     def _build_speech_tab(self, sp):
         sp.columnconfigure(1, weight=1)
         self.speech_cuts = tk.BooleanVar(value=True)
         self.speech_ext = tk.DoubleVar(value=3.0)
         self.wmodel = tk.StringVar(value=list(SP.MODELS)[0])
+        self.wdevice = tk.StringVar(value=list(SP.DEVICES)[0])
         self.subs_langs = []
         self.deepl_key = tk.StringVar()
         ok = SP.whisper_available()
+        self.gpu_txt = tk.StringVar(value="Grafikkarte wird geprüft …" if ok else "")
+        self._gpu_style = "Hint.TLabel"
         f = ttk.Frame(sp)
         f.grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Checkbutton(f, text="Übergänge zwischen den Sprachen in Sprechpausen legen (nicht mitten im Wort)",
-                        variable=self.speech_cuts).pack(side="left")
+        self._w_speech = ttk.Checkbutton(f, text="Übergänge zwischen den Sprachen in Sprechpausen legen (nicht "
+                                                 "mitten im Wort)", variable=self.speech_cuts)
+        self._w_speech.pack(side="left")
         ttk.Label(f, text="   eingefügte Stelle max. verlängern um").pack(side="left")
         ttk.Spinbox(f, from_=0, to=15, increment=0.5, width=5, textvariable=self.speech_ext).pack(side="left")
         ttk.Label(f, text="s je Seite").pack(side="left")
-        ttk.Label(sp, text="Spracherkennung:").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        f = ttk.Frame(sp)
-        f.grid(row=1, column=1, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Combobox(f, textvariable=self.wmodel, values=list(SP.MODELS), state="readonly", width=34) \
-            .pack(side="left")
-        ttk.Label(f, text=("  ✓ Whisper installiert (Modell wird beim ersten Mal geladen: 0,5–3 GB)" if ok else
-                           "  ✗ Whisper nicht installiert – nur einfache Pausenerkennung, keine Untertitel. "
-                           "DubSync_starten.bat erneut ausführen."),
-                  style="Ok.TLabel" if ok else "Err.TLabel").pack(side="left")
-        self.wdevice = tk.StringVar(value=list(SP.DEVICES)[0])
-        ttk.Label(sp, text="Rechnen auf:").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        f = ttk.Frame(sp)
-        f.grid(row=2, column=1, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Combobox(f, textvariable=self.wdevice, values=list(SP.DEVICES), state="readonly", width=52) \
-            .pack(side="left")
-        self.gpu_lbl = ttk.Label(f, text="  Grafikkarte wird geprüft …", style="Hint.TLabel", wraplength=480)
-        self.gpu_lbl.pack(side="left")
+        ttk.Label(sp, text=("Spracherkennung: Whisper installiert (Modell und Grafikkarte: „Einstellungen …“)" if ok
+                            else "Whisper nicht installiert – nur einfache Pausenerkennung, keine Untertitel. "
+                                 "DubSync_starten.bat erneut ausführen."),
+                  style="Hint.TLabel" if ok else "Err.TLabel").grid(row=1, column=0, columnspan=3, sticky="w",
+                                                                     pady=(2, 0))
         if ok:
             threading.Thread(target=lambda: self.msgs.put(("gpu", SP.gpu_info())), daemon=True).start()
-        else:
-            self.gpu_lbl.config(text="")
-        ttk.Separator(sp).grid(row=3, column=0, columnspan=3, sticky="ew", pady=8)
-        ttk.Label(sp, text="Forced-Untertitel\nfür eingefügte Stellen:").grid(row=4, column=0, sticky="w")
+        ttk.Separator(sp).grid(row=2, column=0, columnspan=3, sticky="ew", pady=6)
+        ttk.Label(sp, text="Forced-Untertitel für eingefügte Stellen:").grid(row=3, column=0, sticky="w")
         self.subs = tk.StringVar(value="Keine")
         self.subs_cb = ttk.Combobox(sp, textvariable=self.subs, values=["Keine"], state="readonly")
-        self.subs_cb.grid(row=4, column=1, columnspan=2, sticky="ew", padx=4)
+        self.subs_cb.grid(row=3, column=1, columnspan=2, sticky="ew", padx=4)
         self.subs_cb.bind("<<ComboboxSelected>>", lambda e: self._subs_changed())
         self.subs_file = ""
-        ttk.Label(sp, text="Sprachen (automatisch):").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(sp, text="Sprachen (automatisch):").grid(row=4, column=0, sticky="w", pady=(4, 0))
         f = ttk.Frame(sp)
-        f.grid(row=5, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        f.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Button(f, text="Sprachen wählen …", command=self._pick_langs).pack(side="left", padx=4)
         self.langs_lbl = ttk.Label(f, text="")
         self.langs_lbl.pack(side="left", padx=6)
-        ttk.Label(sp, text="DeepL-Schlüssel (optional):").grid(row=6, column=0, sticky="w", pady=(6, 0))
-        f = ttk.Frame(sp)
-        f.grid(row=6, column=1, columnspan=2, sticky="ew", pady=(6, 0))
-        f.columnconfigure(0, weight=1)
-        self.deepl_entry = ttk.Entry(f, textvariable=self.deepl_key, show="•")
-        self.deepl_entry.grid(row=0, column=0, sticky="ew", padx=4)
-        self.show_key = tk.BooleanVar(value=False)
-        ttk.Checkbutton(f, text="anzeigen", variable=self.show_key,
-                        command=lambda: self.deepl_entry.config(show="" if self.show_key.get() else "•")) \
-            .grid(row=0, column=1)
-        ttk.Label(f, text="leer = kostenlose Offline-Übersetzung", style="Hint.TLabel").grid(row=0, column=2, padx=6)
-        ttk.Separator(sp).grid(row=7, column=0, columnspan=3, sticky="ew", pady=8)
-        ttk.Label(sp, text="Untertitel der anzupassenden\nFassung mit übertragen:").grid(row=8, column=0, sticky="w")
+        ttk.Label(f, text="(Übersetzung: offline oder mit DeepL-Schlüssel aus „Einstellungen …“)",
+                  style="Hint.TLabel").pack(side="left", padx=6)
+        ttk.Label(sp, text="Untertitel der anzupassenden Fassung übertragen:").grid(row=5, column=0, sticky="w",
+                                                                                   pady=(4, 0))
         self.adj_subs = tk.StringVar(value="Keine")
         self.adj_subs_cb = ttk.Combobox(sp, textvariable=self.adj_subs, values=["Keine"], state="readonly")
-        self.adj_subs_cb.grid(row=8, column=1, columnspan=2, sticky="ew", padx=4)
+        self.adj_subs_cb.grid(row=5, column=1, columnspan=2, sticky="ew", padx=4, pady=(4, 0))
         self.adj_subs_cb.bind("<<ComboboxSelected>>", lambda e: self._adj_subs_changed())
         self._langs_changed()
 
@@ -1110,8 +1464,13 @@ class App(tk.Tk):
         nur solange der Nutzer den Namen nicht selbst geändert hat."""
         from .pipeline import default_name
         en = self.en_path.get().strip()
-        if en and (not self.out_name.get() or self.out_name.get() == self._auto_name):
-            self._auto_name = default_name(en, self._code(self.adj_lang), self.de_path.get().strip())
+        de = self.de_path.get().strip()
+        fan = getattr(self, "mode", None) is not None and self.mode.get() == "fancut"
+        if fan and not de:
+            return
+        if (en or fan) and (not self.out_name.get() or self.out_name.get() == self._auto_name):
+            self._auto_name = (os.path.splitext(os.path.basename(de))[0] + ".FanCut" if fan else
+                               default_name(en, self._code(self.adj_lang), de))
             self.out_name.set(self._auto_name)
 
     def _name_search(self):
@@ -1124,6 +1483,8 @@ class App(tk.Tk):
         if not ch and self.de_info and self.de_info.get("audio"):
             try:
                 ch = self.de_info["audio"][max(0, self.de_track.current())]["channels"]
+                if CHANNEL_CHOICES.get(self.channels.get()) == "best" and self.en_info and self.en_info.get("audio"):
+                    ch = max(ch, self.en_info["audio"][max(0, self.en_track.current())]["channels"])
             except (IndexError, KeyError):
                 ch = 2
         others = [a.get("lang") for a in (self.en_info or {}).get("audio", [])] \
@@ -1167,7 +1528,8 @@ class App(tk.Tk):
         if self.mkv_title.get().strip():
             parts.append(f"MKV-Titel: {self.mkv_title.get().strip()}")
         parts += [f"{k}: {v}" for k, v in self.mkv_ids]
-        self.mkv_lbl.config(text="   ".join(parts))
+        txt = "   ".join(parts) or "(ohne Endung)"
+        self.mkv_lbl.config(text=txt if len(txt) <= 60 else txt[:58] + " …")
 
     def _reset_mkv_meta(self):
         self.mkv_title.set("")
@@ -1219,19 +1581,20 @@ class App(tk.Tk):
 
     def _update_info(self):
         t = []
+        fan = self.mode.get() == "fancut"
         if self.en_info:
-            t.append(f"Referenz: {ff.fmt_time(self.en_info['duration'])}"
-                     + (" (mit Video)" if self.en_info["video"] else " (nur Ton)"))
+            t.append(f"{'Ergänzung' if fan else 'Referenz'} {ff.fmt_time(self.en_info['duration'], ms=False)}"
+                     + (" (Video)" if self.en_info["video"] else " (nur Ton)"))
         if self.de_info:
-            t.append(f"Anzupassen: {ff.fmt_time(self.de_info['duration'])}")
+            t.append(f"{'Hauptfassung' if fan else 'Anzupassen'} {ff.fmt_time(self.de_info['duration'], ms=False)}")
         if self.en_info and self.de_info and self.en_info["duration"] and self.de_info["duration"]:
             diff = self.en_info["duration"] - self.de_info["duration"]
-            t.append(f"Unterschied: {diff:+.3f} s")
+            t.append(f"Unterschied {diff:+.3f} s".replace(".", ","))
         if self.extra_tracks:
             t.append(f"+ {len(self.extra_tracks)} weitere Spur(en)")
         if self.project_file:
             t.append(f"Projekt: {os.path.basename(self.project_file)} (Analyse wird übernommen)")
-        self.src_info.config(text="     ".join(t))
+        self.src_info.config(text="  ·  ".join(t))
 
     @staticmethod
     def _code(var):
@@ -1239,8 +1602,12 @@ class App(tk.Tk):
 
     def _langs_sel_changed(self):
         if self._code(self.ref_lang) == self._code(self.adj_lang):
-            messagebox.showwarning(APP, "Referenz- und Zielsprache sind gleich – das ist nur sinnvoll, wenn "
-                                        "zwei Fassungen derselben Sprache angeglichen werden sollen.")
+            messagebox.showinfo(APP, "Beide Fassungen haben dieselbe Sprache – z. B. Kinofassung mit alter "
+                                     "Synchro als Referenz und Director's Cut mit neuer Synchro (oder umgekehrt).\n\n"
+                                     "Das funktioniert genauso: Die Referenz bestimmt Länge und Bild, die andere "
+                                     "Fassung wird angepasst; fehlende Stellen kommen aus der Referenz. In Anzeigen "
+                                     "und Bericht steht „(Referenz)“ bzw. „(anzupassen)“ hinter der Sprache. "
+                                     "Automatische Untertitel entfallen.")
         self._refresh_auto_name()
         self._langs_changed()
         self._update_default_choices()
@@ -1319,7 +1686,7 @@ class App(tk.Tk):
                 self.en_track.current() == self.de_track.current():
             messagebox.showwarning(APP, "Referenz- und anzupassende Spur sind identisch.")
             return None
-        if self.fmt.get() not in O.FORMAT_NAMES:
+        if self.mode.get() != "fancut" and self.fmt.get() not in O.FORMAT_NAMES:
             d = FormatDialog(self, self.fmt.get())
             if not d.result:
                 return None
@@ -1364,7 +1731,10 @@ class App(tk.Tk):
                    fmt=self.fmt.get(), bitrate="" if self.bitrate.get() == "Automatisch" else self.bitrate.get(),
                    channels=CHANNEL_CHOICES[self.channels.get()], sample_rate=SR_CHOICES[self.srate.get()],
                    loudness=self.loud.get(), extra_gain_db=extra, tempo_auto=self.tempo.get(),
-                   keep_pitch=self.keep_pitch.get(), mux_mkv=self.mux.get(), video_path=video_path,
+                   keep_pitch=self.keep_pitch.get(), upmix=self.upmix.get(), max_precision=self.max_prec.get(), mux_mkv=self.out_mode.get() != "audio",
+                   audio_copy=self.out_mode.get() == "both", video_path=video_path,
+                   parts_mode=next((k for k, v in EXP.PART_MODES.items() if v == self.parts_mode.get()), "none"),
+                   fanedit=self.fanedit.get(),
                    keep_orig=self.keep_orig.get(), default_audio=max(0, self.default_cb.current()),
                    out_name=out_name, track_title=self.track_title.get().strip(),
                    ref_lang=self._code(self.ref_lang), adj_lang=self._code(self.adj_lang),
@@ -1379,13 +1749,34 @@ class App(tk.Tk):
                    sensitivity=SENS_MODES.get(self.sensitivity.get(), "normal"),
                    err_mode=ERR_MODES[self.err_mode.get()], extra_tracks=tuple(extra_tracks),
                    project_file=project_file, adj_subs_mode=adj_mode, adj_subs_track=adj_track,
-                   adj_subs_file=adj_file, mkv_title=mkv_title, mkv_ids=tuple(mkv_ids))
+                   adj_subs_file=adj_file, mkv_title=mkv_title, mkv_ids=tuple(mkv_ids), **self._fc_job())
+
+    def _fc_job(self):
+        from . import fancut as FC
+
+        def num(v, d):
+            try:
+                return float(v.get())
+            except (tk.TclError, ValueError):
+                return d
+        res = self.fc_res.get()
+        return dict(fancut=self.mode.get() == "fancut", fc_smart=self.fc_smart.get() == "smart",
+                    fc_encoder=next((k for k, v in FC.ENCODERS.items() if v == self.fc_encoder.get()), "x264"),
+                    fc_crf=num(self.fc_crf, 18.0), fc_preset=self.fc_preset.get() or "slow",
+                    fc_res=res if res.isdigit() else "keep", fc_full_deint=self.fc_full_deint.get(),
+                    fc_deint=next((k for k, v in FC.DEINT.items() if v == self.fc_deint.get()), "auto"),
+                    fc_fpsconv=next((k for k, v in FC.FPSCONV.items() if v == self.fc_fpsconv.get()), "drop"),
+                    fc_frame=self.fc_frame.get(),
+                    fc_crop=",".join(str(int(num(v, 0))) for v in (self.fc_cl, self.fc_ct, self.fc_cr, self.fc_cb)),
+                    fc_frame_review=self.fc_frame_review.get(),
+                    fc_color=self.fc_color.get(), fc_bars=self.fc_bars.get(), fc_external=self.fc_external.get(),
+                    fc_min_s=max(0.0, num(self.fc_min_s, 3.0)))
 
     def _add(self):
         job = self._make_job()
         if not job:
             return False
-        iid = self.tree.insert("", "end", values=(job.label(), job.fmt, "wartet"))
+        iid = self.tree.insert("", "end", values=(job.label(), "Fan-Cut (MKV)" if job.fancut else job.fmt, "wartet"))
         self._save_settings()
         self.jobs.append({"job": job, "iid": iid, "status": "wartet", "result": None})
         self._save_settings()
@@ -1470,7 +1861,13 @@ class App(tk.Tk):
                 st = "fertig" + (f" – {col.upper()}" if col else "") + \
                     (f" ({len(res['warnings'])} Hinweise)" if res["warnings"] else "")
                 self.msgs.put(("status", j, st))
-            except ff.Cancelled:
+            except ff.Cancelled as e:
+                from .pipeline import JobPaused
+                if isinstance(e, JobPaused):
+                    self.msgs.put(("status", j, "pausiert – Projekt gespeichert"))
+                    self.msgs.put(("log", f"Pausiert. Bearbeitungsstand gespeichert in {e.path}. Weitermachen: "
+                                          "Datei → Projekt laden, dann Start."))
+                    continue
                 self.msgs.put(("status", j, "abgebrochen"))
                 self.msgs.put(("log", "Abgebrochen."))
                 break
@@ -1517,6 +1914,9 @@ class App(tk.Tk):
     def _review(self, data):
         self.deiconify()
         self.lift()
+        if data.get("kind") == "framing":
+            from .framing import run_framing
+            return run_framing(self, data)
         if data.get("ea") is not None:
             try:
                 from .editor import run_editor
@@ -1535,9 +1935,12 @@ class App(tk.Tk):
             while True:
                 m = self.msgs.get_nowait()
                 if m[0] == "log":
-                    tag = "warn" if m[1].startswith("Hinweis") else ("err" if m[1].startswith("FEHLER") else ())
+                    tag = "warn" if m[1].startswith(("Hinweis", "Achtung", "Warnung")) else (
+                        "err" if m[1].startswith("FEHLER") else ())
                     self.log_txt.insert("end", m[1] + "\n", tag)
                     self.log_txt.see("end")
+                    if tag and not self._log_shown and not self._hidden():
+                        self._show_log(auto=True)        # Hinweis oder Fehler: Protokoll von selbst zeigen
                 elif m[0] == "dbg":
                     self.log_txt.insert("end", m[1] + "\n", "dbg")
                     if self.debug.get():
@@ -1561,7 +1964,12 @@ class App(tk.Tk):
                     self._notify_done()
                 elif m[0] == "gpu":
                     n_gpu, txt = m[1]
-                    self.gpu_lbl.config(text="  " + txt, style="Ok.TLabel" if n_gpu else "Hint.TLabel")
+                    self.gpu_txt.set("  " + txt)
+                    self._gpu_style = "Ok.TLabel" if n_gpu else "Hint.TLabel"
+                    try:
+                        self.gpu_lbl.config(style=self._gpu_style)
+                    except (AttributeError, tk.TclError):
+                        pass
                 elif m[0] == "start":
                     self._prog = None
                 elif m[0] == "prog":
@@ -1656,18 +2064,24 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------- Einstellungen
     def _settings_vars(self):
-        return {"channels": self.channels, "srate": self.srate,
-                "mux": self.mux, "keep_orig": self.keep_orig, "track_title": self.track_title,
-                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch,
-                "chapters": self.chapters, "previews": self.previews, "review": self.review_var, "xfade": self.xfade,
-                "maxshift": self.maxshift, "speech_cuts": self.speech_cuts, "speech_ext": self.speech_ext,
+        return {"channels2": self.channels, "srate": self.srate,
+                "mux": self.mux, "out_mode": self.out_mode, "keep_orig": self.keep_orig, "track_title": self.track_title,
+                "loud": self.loud, "extra_db": self.extra_db, "tempo": self.tempo, "keep_pitch": self.keep_pitch, "max_prec": self.max_prec,
+                "chapters": self.chapters, "review": self.review_var,
+                "speech_cuts": self.speech_cuts, "speech_ext": self.speech_ext,
                 "wmodel": self.wmodel, "deepl_key": self.deepl_key, "wdevice": self.wdevice,
                 "ref_lang": self.ref_lang, "adj_lang": self.adj_lang, "reorder": self.reorder,
                 "detect_err": self.detect_err, "err_mode": self.err_mode,
                 "video_match": self.video_match, "video_hw": self.video_hw,
-                "sensitivity": self.sensitivity, "close_mode": self.close_mode, "theme_mode": self.theme_mode,
+                "close_mode": self.close_mode, "theme_mode": self.theme_mode,
                 "font_step": self.font_step, "debug": self.debug, "tmdb_key": self.tmdb_key,
-                "custom_tags": self.custom_tags}
+                "custom_tags": self.custom_tags, "parts_mode": self.parts_mode, "fanedit": self.fanedit,
+                "mode": self.mode, "fc_smart": self.fc_smart, "fc_encoder": self.fc_encoder, "fc_crf": self.fc_crf,
+                "fc_preset": self.fc_preset, "fc_res": self.fc_res, "fc_full_deint": self.fc_full_deint,
+                "fc_deint": self.fc_deint, "fc_fpsconv": self.fc_fpsconv, "fc_frame": self.fc_frame,
+                "fc_cl": self.fc_cl, "fc_ct": self.fc_ct, "fc_cr": self.fc_cr, "fc_cb": self.fc_cb,
+                "fc_frame_review": self.fc_frame_review, "fc_color": self.fc_color, "fc_bars": self.fc_bars,
+                "fc_external": self.fc_external, "fc_min_s": self.fc_min_s}
 
     def _save_settings(self):
         try:
@@ -1678,6 +2092,13 @@ class App(tk.Tk):
             data["skip_version"] = self.skip_version
             data["py_warned"] = getattr(self, "py_warned", "")
             data["name_settings"] = getattr(self, "name_settings", {})
+            try:
+                if self.state() == "normal" and self.winfo_width() > 200:
+                    data["geom"] = [self.winfo_width(), self.winfo_height()]
+                else:
+                    data["geom"] = getattr(self, "_saved_geom", None)
+            except tk.TclError:
+                pass
             with open(settings_path(), "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=1)
         except Exception as e:      # noqa: BLE001
@@ -1690,11 +2111,17 @@ class App(tk.Tk):
             for k, v in self._settings_vars().items():
                 if k in data:
                     v.set(data[k])
+            if "out_mode" not in data and "mux" in data:          # Einstellungen aus 2.1 und älter
+                self.out_mode.set("mkv" if data["mux"] else "audio")
+            if self.out_mode.get() not in ("mkv", "audio", "both"):
+                self.out_mode.set("mkv")
+            self.mux.set(self.out_mode.get() != "audio")
             self.last_dirs = dict(data.get("last_dirs") or {})
             self.subs_langs = list(data.get("subs_langs") or [])
             self.skip_version = str(data.get("skip_version") or "")
             self.py_warned = str(data.get("py_warned") or "")
             self.name_settings = dict(data.get("name_settings") or {})
+            self._saved_geom = data.get("geom")
             self._langs_changed()
             self._debug_toggled()
             if self.err_mode.get() not in ERR_MODES:
@@ -1710,6 +2137,9 @@ class App(tk.Tk):
             if self.wmodel.get() not in SP.MODELS:
                 self.wmodel.set(list(SP.MODELS)[0])
             self._fmt_changed()
+            if self.mode.get() not in ("dub", "fancut"):
+                self.mode.set("dub")
+            self._mode_changed()
         except Exception as e:      # noqa: BLE001
             ff.dbg(f"[Hinweis] gui:1519 ignoriert: {e}")
 
@@ -1725,6 +2155,45 @@ class App(tk.Tk):
         self.font_step.set(TH.set_step(self, 0 if d == 0 else TH.step() + d))
         self._save_settings()
         return "break"
+
+    def _fit_main(self):
+        """Fenstergröße an den Inhalt und den Bildschirm anpassen; eine selbst gewählte Größe wird gemerkt."""
+        try:
+            self.update_idletasks()
+            sw, sh = SF.work_area(self)
+            need_w = self._sf.inner.winfo_reqwidth() + 4
+            need_h = self._sf.inner.winfo_reqheight() + 4
+            w, h = need_w, need_h
+            g = getattr(self, "_saved_geom", None)
+            if g and len(g) == 2:
+                w, h = max(need_w, int(g[0])), max(int(g[1]), min(need_h, 420))
+            w, h = min(w, sw - 16), min(h, sh - 34)
+            self.minsize(min(860, sw - 40), min(420, sh - 60))
+            x = max(0, min(self.winfo_x(), sw - w - 8))
+            y = max(0, min(self.winfo_y(), sh - h - 30))
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        except (tk.TclError, ValueError, TypeError):
+            pass
+
+    def _grow(self):
+        """Wird der Inhalt höher (z. B. Kodier-Zeile eingeblendet), wächst das Fenster mit, solange es auf den
+        Bildschirm passt – erst danach erscheint die Bildlaufleiste."""
+        try:
+            if self.state() != "normal":
+                return
+            need = self._sf.inner.winfo_reqheight() + 4
+            cur = self.winfo_height()
+            if cur < 100 or need <= cur:
+                self._sf._layout()
+                return
+            sw, sh = SF.work_area(self)
+            h = min(need, sh - 34)
+            if h > cur:
+                y = max(0, min(self.winfo_y(), sh - h - 30))
+                self.geometry(f"{self.winfo_width()}x{h}+{self.winfo_x()}+{y}")
+            self.after_idle(self._sf._layout)
+        except tk.TclError:
+            pass
 
     def _fit_tree_rows(self):
         try:
@@ -1751,7 +2220,7 @@ class App(tk.Tk):
             self._quit()
 
     def _ask_close(self):
-        """Fragt einmal, was das X tun soll. Die Antwort wird gespeichert (änderbar unter Optionen)."""
+        """Fragt einmal, was das X tun soll. Die Antwort wird gespeichert (änderbar unter Einstellungen)."""
         dlg = tk.Toplevel(self)
         dlg.title(APP)
         dlg.transient(self)
@@ -1761,7 +2230,7 @@ class App(tk.Tk):
         fr.pack(fill="both", expand=True)
         ttk.Label(fr, text="Was soll beim Schließen passieren?", font="DSBig").pack(anchor="w")
         ttk.Label(fr, text="Deine Wahl wird gespeichert und gilt ab jetzt immer.\nÄndern kannst du sie jederzeit "
-                           "unter „3. Optionen“, Zeile „Beim Schließen (X)“.", style="Hint.TLabel",
+                           "unter „Einstellungen …“, Zeile „Beim Schließen (X)“.", style="Hint.TLabel",
                   justify="left").pack(anchor="w", pady=(4, 12))
 
         def pick(v):
@@ -1835,9 +2304,9 @@ class App(tk.Tk):
             return
         if len(sts) == 1:
             j = next(j for j in self.jobs if j.get("status") not in (None, "wartet"))
-            from .pipeline import safe_name, default_name
             jb = j["job"]
-            msg = f"{safe_name(jb.out_name) or default_name(jb.en_path, jb.adj_lang, jb.de_path)}: {sts[0]}"
+            from .pipeline import out_stem
+            msg = f"{out_stem(jb)}: {sts[0]}"
         else:
             n_ok = sum(1 for x in sts if x.startswith("fertig"))
             msg = f"{n_ok} von {len(sts)} Aufträgen fertig."

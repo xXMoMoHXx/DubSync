@@ -15,12 +15,13 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from . import ff, branding as B, theme as TH
+from . import ff, branding as B, scrollframe as SF, theme as TH, warp as WP
 from .player import MediaPlayer
 from .preview import Preview
 
-COL = dict(de="#2f6fd6", de2="#8fb6f0", en="#d63a3a", sil="#f2c230")
+COL = dict(de="#2f6fd6", de2="#8fb6f0", en="#d63a3a", sil="#f2c230", skip="#8a8a8a")
 CONF = dict(g="#4caf50", y="#f2c230", r="#d63a3a")
+TEMPO_CLR = "#9c4dcc"
 SNAP_S = 0.25          # Einrasten: leiseste Stelle in ±0,25 s
 MIN_S = 0.04           # kürzestes Stück
 WAVE_SPAN = 90.0       # Wellenformen im Detail und Bearbeiten der ganzen Spuren ab dieser Zoomstufe (Sekunden)
@@ -59,9 +60,10 @@ def fmt(t, ms=True):
 class Thumbs:
     """Holt kleine Standbilder im Hintergrund (ffmpeg, neueste Anfragen zuerst)."""
 
-    def __init__(self, video, off, tmpdir, width=96):
+    def __init__(self, video, off, tmpdir, width=96, tmap=None, sub="bilder"):
         self.video, self.off, self.w = video, off, width
-        self.dir = os.path.join(tmpdir, "bilder")
+        self.tmap = tmap                # Zeit der Zeitleiste -> Zeit dieser Datei (None = Bild fehlt)
+        self.dir = os.path.join(tmpdir, sub)
         os.makedirs(self.dir, exist_ok=True)
         self.files = {}
         self.imgs = {}
@@ -77,6 +79,11 @@ class Thumbs:
         """key = Zeit (gerundet). Liefert PhotoImage oder None (dann wird es geholt)."""
         if not self.video:
             return None
+        if self.tmap is not None:
+            t = self.tmap(key)
+            if t is None:
+                return None
+            key = (key, round(t, 2))
         im = self.imgs.get(key)
         if im is not None:
             return im
@@ -110,8 +117,9 @@ class Thumbs:
                 continue
             n += 1
             out = os.path.join(self.dir, f"b{self.w}_{n}.png")
+            t = key[1] if isinstance(key, tuple) else key
             try:
-                ff.run([ff.FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, key + self.off):.3f}",
+                ff.run([ff.FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, t + self.off):.3f}",
                         "-i", self.video, "-map", "0:V:0", "-frames:v", "1", "-vf", f"scale={self.w}:-2", out],
                        check=False)
                 ok = os.path.exists(out) and os.path.getsize(out) > 0
@@ -162,7 +170,9 @@ def merge_same(segs):
     out = []
     for s in segs:
         if out and out[-1]["src"] == s["src"] and (s["src"] != "de" or abs(out[-1]["d"] - s["d"]) < 1e-6) \
-                and not s.get("check") and not out[-1].get("check"):
+                and not s.get("check") and not out[-1].get("check") and not s.get("split_in") \
+                and out[-1].get("fc_skip") == s.get("fc_skip") and bool(out[-1].get("glitch")) == bool(s.get("glitch")) \
+                and abs(out[-1].get("gain", 0.0) - s.get("gain", 0.0)) < 0.05:
             out[-1]["b"] = s["b"]
             continue
         out.append(s)
@@ -214,6 +224,7 @@ def split_at(segs, t):
         if s["a"] + MIN_S < t < s["b"] - MIN_S:
             l, r = dict(s, b=t), dict(s, a=t)
             r["xf"] = 0.02
+            r["split_in"] = True       # von Hand geteilt: nicht gleich wieder zusammenfassen
             r.pop("moved_in", None)
             return segs[:i] + [l, r] + segs[i + 1:], i + 1
     return segs, None
@@ -294,6 +305,16 @@ class EditorDialog(tk.Toplevel):
         self.job, self.res = data["job"], data["res"]
         self.rn, self.an = data.get("rn", "Referenz"), data.get("an", "Deutsch")
         self.E = self.res["E_dur"]
+        # Tempo-Kurve (schwankendes Tempo) bekommt eine eigene Zeile unter „Sicherheit“
+        self.tcurve = self.res.get("tempo_curve") or []
+        if self.tcurve:
+            self.Y = dict(self.Y, tempo=(268, 290), over=(298, 316), legend=(324, 374))
+        # Fan-Cut: zweite Bildzeile mit dem Bild der Hauptfassung an derselben Stelle
+        self.vm = data.get("video_m") or None
+        if self.vm:
+            self.Y = {k: ((a + 60, b + 60) if k not in ("ruler", "thumbs") else (a, b)) for k, (a, b) in
+                      self.Y.items()}
+            self.Y["mthumbs"] = (82, 136)
         self.segs = [dict(s) for s in data["segs"]]
         for s in self.segs:
             if s["src"] == "de":
@@ -321,9 +342,10 @@ class EditorDialog(tk.Toplevel):
         self.tmp = tmp
         self.pv = Preview(self.job, data["ea"], data["da"], self.res, tmp)
         self.thumbs = Thumbs(self.video, self.voff, self.pv.dir, 96)
+        self.mthumbs = Thumbs(self.vm["path"], self.vm["off"], self.pv.dir, 96, tmap=self._m_time,
+                              sub="bilder_m") if self.vm else None
         self._build()
-        self.geometry("1420x980")
-        self.minsize(1100, 760)
+        self._small = SF.fit_window(self, 1420, 980, 1100, 760)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.pv.start()
         self.after(100, self._poll)
@@ -337,11 +359,14 @@ class EditorDialog(tk.Toplevel):
         ban.pack(fill="x")
         tk.Label(ban, text=f"{col.upper()} – {why}", bg=bg, font="DSBig", anchor="w", padx=10,
                  pady=5, justify="left", wraplength=1380).pack(fill="x")
-        if self.data.get("different"):
+        if any("Referenz-Ton" in x or "eingefügte" in x for x in self.data.get("different") or []):
             tk.Label(ban, text="Achtung: Die Fassungen sind sehr verschieden (" + ", ".join(self.data["different"]) +
                      ") – bitte besonders genau prüfen.", bg=bg, anchor="w", padx=10).pack(fill="x")
 
-        top = ttk.Frame(self, padding=8)
+        # oberer Bereich scrollbar: auf kleinen Bildschirmen (z. B. 1280×720) bleiben Zeitleiste und die
+        # Knöpfe „Übernehmen und schreiben“/„Abbrechen“ unten immer sichtbar
+        self._topsf = SF.ScrollFrame(self)
+        top = ttk.Frame(self._topsf.inner, padding=8)
         self._top = top
         pl = ttk.Frame(top)
         pl.pack(side="left", fill="y")
@@ -388,10 +413,10 @@ class EditorDialog(tk.Toplevel):
             self.src_btns[v] = b
         gf = ttk.Frame(rt)
         gf.pack(anchor="w", pady=(8, 0))
-        ttk.Label(gf, text="Lautstärke dieses Stücks:").pack(side="left")
+        ttk.Label(gf, text="Lautstärke-Korrektur dieses Stücks:").pack(side="left")
         for txt, dv in (("−3 dB", -3), ("−1 dB", -1), ("+1 dB", 1), ("+3 dB", 3)):
             ttk.Button(gf, text=txt, width=6, command=lambda dv=dv: self.change_gain(dv)).pack(side="left", padx=1)
-        self.gainlbl = ttk.Label(gf, text="", width=10)
+        self.gainlbl = ttk.Label(gf, text="", width=18)
         self.gainlbl.pack(side="left", padx=6)
         self.chkf = ttk.Frame(rt)
         self.chkf.pack(anchor="w", fill="x", pady=(6, 0))
@@ -412,10 +437,11 @@ class EditorDialog(tk.Toplevel):
 
         tlf = ttk.LabelFrame(self, text=" Timeline – Mausrad = zoomen · ziehen = verschieben · Klick = hinspringen · "
                                         "Kante ziehen = Stück länger/kürzer · Umschalt+ziehen = Ton im Stück "
-                                        "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen ",
+                                        "verschieben · Strg = fein (1 ms) · Alt = ohne Einrasten · Rechtsklick = Quelle / teilen · S = am Zeiger teilen ",
                              padding=4)
         self._tlf = tlf
-        self.cv = tk.Canvas(tlf, height=356, highlightthickness=1)
+        self.cv = tk.Canvas(tlf, height=(380 if self.tcurve else 356) + (60 if self.vm else 0),
+                            highlightthickness=1)
         TH.register(self.cv, background="bg", highlightbackground="border")
         TH.on_change(self._theme_changed)
         self.cv.pack(fill="x")
@@ -433,6 +459,7 @@ class EditorDialog(tk.Toplevel):
         ft.pack(side="bottom", fill="x")
         tlf.pack(side="bottom", fill="x", padx=8)
         top.pack(fill="both", expand=True)
+        self._topsf.pack(fill="both", expand=True)
         ttk.Label(ft, text="Zoom:").pack(side="left")
         for txt, span in (("Ganzer Film", None), ("10 Minuten", 600), ("1 Minute", 60), ("10 Sekunden", 10)):
             ttk.Button(ft, text=txt, command=lambda s=span: self.zoom_to(s)).pack(side="left", padx=2)
@@ -444,12 +471,14 @@ class EditorDialog(tk.Toplevel):
         self.chg.pack(side="left", padx=12)
         ttk.Button(ft, text="Abbrechen", command=self.cancel).pack(side="right")
         ttk.Button(ft, text="Übernehmen und schreiben", command=self.ok).pack(side="right", padx=6)
+        ttk.Button(ft, text="Speichern und später weitermachen", command=self.pause).pack(side="right", padx=6)
 
         for k, f in (("<space>", lambda e: self.toggle()), ("<Left>", lambda e: self.jump(-5)),
                      ("<Right>", lambda e: self.jump(5)), ("1", lambda e: self._set_audio("dub")),
                      ("2", lambda e: self._set_audio("ref")), ("3", lambda e: self._set_audio("de")),
                      ("<Control-z>", lambda e: self.do_undo()), ("<Control-y>", lambda e: self.do_redo()),
                      ("n", lambda e: self.tour_next()), ("m", lambda e: self.tour_mark()),
+                     ("s", lambda e: self.split(self._p().time())), ("S", lambda e: self.split(self._p().time())),
                      ("<Escape>", lambda e: self.tour_stop())):
             self.bind(k, f)
 
@@ -477,7 +506,7 @@ class EditorDialog(tk.Toplevel):
     def _fit_video(self, e=None):
         """Bild so groß wie möglich (bis 1280 Pixel breit), rechts bleibt Platz für die Stück-Angaben."""
         top = self._top
-        W, H = top.winfo_width(), top.winfo_height()
+        W, H = top.winfo_width(), self._topsf.cv.winfo_height()
         if W < 50 or H < 50:
             return
         below = 190                                    # Knöpfe und Hinweise unter dem Bild
@@ -487,6 +516,21 @@ class EditorDialog(tk.Toplevel):
         if (w, h) != getattr(self, "_vsize", None):
             self._vsize = (w, h)
             self.vframe.config(width=w, height=h)
+
+    def _m_time(self, t):
+        """Zeit der Zeitleiste -> Zeit der Hauptfassung (Tonspur), None in Stellen nur aus der Ergänzung."""
+        for s in self.segs:
+            if s["a"] <= t < s["b"]:
+                if s["src"] != "de":
+                    tm = s.get("fc_dup_m")
+                    if s.get("fc_skip") == "doppelt" and tm is not None:     # schon in der Hauptfassung
+                        try:
+                            return float(WP.de_raw(self.res, tm + (t - (s["a"] + s["b"]) / 2)))
+                        except Exception:      # noqa: BLE001
+                            return None
+                    return None
+                return float(WP.de_raw(self.res, t + s["d"]))
+        return None
 
     # Spuren (y-Bereiche)
     Y = dict(ruler=(0, 18), thumbs=(22, 76), result=(84, 150), de=(162, 198), en=(206, 242), conf=(250, 262),
@@ -598,13 +642,14 @@ class EditorDialog(tk.Toplevel):
                 self.status.config(text="Vorschau bereit.", style="Ok.TLabel")
         if self._thumb_new is None:
             self._thumb_new = 0.0
-        while True:
-            try:
-                self.thumbs.done.get_nowait()
-                if not self._thumb_new:
-                    self._thumb_new = time.time()
-            except queue.Empty:
-                break
+        for th in (self.thumbs, self.mthumbs):
+            while th is not None:
+                try:
+                    th.done.get_nowait()
+                    if not self._thumb_new:
+                        self._thumb_new = time.time()
+                except queue.Empty:
+                    break
         if self._thumb_new and time.time() - self._thumb_new > 0.3 and self.drag is None:
             self._thumb_new = 0.0             # neue Vorschaubilder gesammelt einbauen
             self.redraw()
@@ -641,6 +686,8 @@ class EditorDialog(tk.Toplevel):
             self.after(30, self._draw)
 
     def _kind(self, s):
+        if s["src"] != "de" and s.get("fc_skip") and getattr(self.job, "fancut", False):
+            return "skip"
         if s["src"] == "de":
             moved = s.get("manual") or s.get("check") is not None or \
                 abs(s["d"] - s.get("orig_d", s["d"])) > 1e-6 or s.get("reorder")
@@ -684,6 +731,11 @@ class EditorDialog(tk.Toplevel):
             t += step
         labels = dict(thumbs="Bilder", result="Ergebnis", de=f"{self.an}\n(ganze Spur)",
                       en=f"{self.rn}\n(ganze Spur)", conf="Sicherheit", over="Ganzer Film")
+        if self.vm:
+            labels["thumbs"] = f"Bild\n{self.rn}"
+            labels["mthumbs"] = f"Bild\n{self.an}"
+        if self.tcurve:
+            labels["tempo"] = "Tempo"
         for k, txt in labels.items():
             a, b = Y[k]
             cv.create_text(6, (a + b) / 2, text=txt, anchor="w", font=F8, fill=TH.c("label"))
@@ -701,6 +753,18 @@ class EditorDialog(tk.Toplevel):
                 cv.create_image(x, a, image=im, anchor="nw")
             else:
                 cv.create_rectangle(x + 1, a, x + 94, b, fill=TH.c("thumb"), outline="")
+            if self.mthumbs is not None:
+                ma, mb = Y["mthumbs"]
+                imm = self.mthumbs.get(key)
+                if imm is not None:
+                    cv.create_image(x, ma, image=imm, anchor="nw")
+                elif self._m_time(key) is None:
+                    sk = next((q.get("fc_skip") for q in self.segs if q["a"] <= key < q["b"]), None)
+                    cv.create_rectangle(x + 1, ma, x + 94, mb, fill=TH.c("thumb"), outline="")
+                    cv.create_text(x + 47, (ma + mb) / 2, font=F8, fill=TH.c("hint"), justify="center",
+                                   text="fehlt –\nwird eingesetzt" if not sk else "wird nicht\neingesetzt")
+                else:
+                    cv.create_rectangle(x + 1, ma, x + 94, mb, fill=TH.c("thumb"), outline="")
         # Ergebnis
         a, b = Y["result"]
         show_wave = span <= WAVE_SPAN and self.pv.ready
@@ -717,6 +781,10 @@ class EditorDialog(tk.Toplevel):
                 _wave(cv, x0, 2, pk, mid, hh, clr)
             if s.get("check") is not None and x1 - x0 > 50:
                 cv.create_text((x0 + x1) / 2, a + 9, text="Prüfpunkt", fill="white", font="DSSmallBold")
+            if k == "skip" and x1 - x0 > 70:
+                cv.create_text((x0 + x1) / 2, b - 9, fill="white", font="DSSmallBold",
+                               text={"doppelt": "doppelt – nicht einsetzen", "kurz": "zu kurz – nicht einsetzen"}
+                               .get(s.get("fc_skip"), "nicht einsetzen"))
             if span <= 600 and x1 - x0 > 14:
                 for xe in (x0 + 2, x1 - 6):
                     cv.create_rectangle(xe, a + 22, xe + 4, b - 22, fill="white", outline=TH.c("gain_line"))
@@ -729,7 +797,7 @@ class EditorDialog(tk.Toplevel):
                     cv.create_text(x - 8, a - 8, text="⚑", fill="#e07000", anchor="e", font="DSHead")
                 j = self._jump(i) if span <= 1800 else None
                 if j is not None and abs(j) >= 8:            # hörbarer Pegelsprung
-                    cv.create_text(x + 8, a - 8, text=f"{j:+.0f} dB", fill=TH.c("err"), anchor="w",
+                    cv.create_text(x + 8, a - 8, text=f"Sprung {j:+.0f} dB", fill=TH.c("err"), anchor="w",
                                    font="DSSmallBold")
         if self.sel is not None and self.sel < len(self.segs):
             s = self.segs[self.sel]
@@ -773,6 +841,21 @@ class EditorDialog(tk.Toplevel):
                 continue
             cv.create_rectangle(max(X0, self.t2x(s["a"])), a, min(W - 8, self.t2x(s["b"])), b,
                                 fill=CONF[self._conf(s)], outline="")
+        # Maximale Genauigkeit: Sicherheit je Sekunde (nachgemessen) in den Stücken der anzupassenden Spur
+        fine = self.res.get("confidence")
+        if fine:
+            lv = {2: "g", 1: "y", 0: "r"}
+            for s in self.segs:
+                if s["src"] != "de" or s["b"] < v0 or s["a"] > v1 or self._conf(s) == "r":
+                    continue
+                for c0, c1, l_ in fine:
+                    x0_, x1_ = max(c0, s["a"], v0), min(c1, s["b"], v1)
+                    if x1_ > x0_ and l_ in lv:
+                        cv.create_rectangle(max(X0, self.t2x(x0_)), a, min(W - 8, self.t2x(x1_)), b,
+                                            fill=CONF[lv[l_]], outline="")
+        # Tempo-Kurve
+        if self.tcurve:
+            self._draw_tempo(cv, W, X0, v0, v1)
         # Übersicht
         a, b = Y["over"]
         fx = lambda t: X0 + t / self.E * (W - 8 - X0)      # noqa: E731
@@ -783,26 +866,59 @@ class EditorDialog(tk.Toplevel):
         cv.create_rectangle(fx(v0), a - 3, max(fx(v0) + 3, fx(v1)), b + 3, outline=TH.c("frame"), width=2)
         # Legende
         lx, ly = X0, Y["legend"][0] + 8
-        for k, txt in (("de", self.an), ("de2", f"{self.an}, gedehnt/verschoben/geändert"), ("en", self.rn),
-                       ("sil", "Stille")):
+        leg = [("de", self.an), ("de2", f"{self.an}, gedehnt/verschoben/geändert"), ("en", self.rn),
+               ("sil", "Stille")]
+        if getattr(self.job, "fancut", False):
+            leg = [("de", self.an), ("de2", f"{self.an}, verschoben/geändert"), ("en", f"{self.rn} (wird eingesetzt)"),
+                   ("skip", "wird nicht eingesetzt")]
+        for k, txt in leg:
             cv.create_rectangle(lx, ly - 6, lx + 16, ly + 6, fill=COL[k], outline="")
-            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8)
+            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8, fill=TH.c("fg"))
             lx += 40 + 7 * len(txt)
         cv.create_polygon(lx, ly - 5, lx + 10, ly - 5, lx + 5, ly + 3, fill=TH.c("mark"))
-        cv.create_text(lx + 16, ly, text="Übergang", anchor="w", font=F8)
+        cv.create_text(lx + 16, ly, text="Übergang", anchor="w", font=F8, fill=TH.c("fg"))
         lx += 90
-        for c, txt in (("g", "sicher"), ("y", "mittel"), ("r", "unsicher")):
+        if self.tcurve:
+            cv.create_line(lx, ly, lx + 16, ly - 4, fill=TEMPO_CLR, width=2)
+            cv.create_text(lx + 21, ly, text="Tempo-Kurve", anchor="w", font=F8, fill=TH.c("fg"))
+            lx += 105
+        for c, txt in (("g", "sicher"), ("y", "mittel"),
+                       ("r", "unsicher / nicht messbar" if self.res.get("confidence") else "unsicher")):
             cv.create_rectangle(lx, ly - 6, lx + 16, ly + 6, fill=CONF[c], outline="")
-            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8)
+            cv.create_text(lx + 21, ly, text=txt, anchor="w", font=F8, fill=TH.c("fg"))
             lx += 80
         if self.drag and self.drag.get("tip"):
             x, txt = self.drag["tip"]
             it = cv.create_text(min(W - 300, x + 12), Y["result"][0] - 12, text=txt, anchor="w",
-                                font="DSNormalBold")
+                                font="DSNormalBold", fill=TH.c("fg"))
             bx = cv.bbox(it)
             r = cv.create_rectangle(bx[0] - 4, bx[1] - 2, bx[2] + 4, bx[3] + 2, fill=TH.c("tip"), outline=TH.c("tip_line"))
             cv.tag_lower(r, it)
         self._update_time(self._p().time())
+
+    def _draw_tempo(self, cv, W, X0, v0, v1):
+        """Tempo der anzupassenden Fassung (wie viel schneller als die Referenz) als Linie."""
+        a, b = self.Y["tempo"]
+        cv.create_rectangle(X0, a, W - 8, b, fill=TH.c("lane"), outline=TH.c("lane_line"))
+        ks = [k for _, k in self.tcurve]
+        lo, hi = min(ks), max(ks)
+        if hi - lo < 0.002:
+            lo, hi = lo - 0.001, hi + 0.001
+        yk = lambda k: b - 3 - (k - lo) / (hi - lo) * (b - a - 6)      # noqa: E731
+        if lo < 1.0 < hi:                                             # Normaltempo gestrichelt
+            cv.create_line(X0, yk(1.0), W - 8, yk(1.0), fill=TH.c("lane_line"), dash=(3, 3))
+        pts = []
+        step = max(1, int(len(self.tcurve) / max(1, (W - X0) / 2) * (v1 - v0) / max(1e-9, self.E)))
+        for t, k in self.tcurve[::step]:
+            if v0 - 2 <= t <= v1 + 2:
+                pts += [min(W - 8, max(X0, self.t2x(t))), yk(k)]
+        if len(pts) >= 4:
+            cv.create_line(*pts, fill=TEMPO_CLR, width=2)
+        it = cv.create_text(X0 + 6, (a + b) / 2, text=f"{lo:.3f}–{hi:.3f}".replace(".", ","), anchor="w",
+                            font=F8, fill=TH.c("label"))
+        bx = cv.bbox(it)
+        r = cv.create_rectangle(bx[0] - 2, bx[1], bx[2] + 2, bx[3], fill=TH.c("lane"), outline="")
+        cv.tag_lower(r, it)
 
     def _draw_lanes_overview(self, cv, W, X0, v0, v1):
         """Übersicht der beiden ganzen Spuren bei großem Zoom: Lautstärkeverlauf, farbig wo sie im Ergebnis
@@ -908,8 +1024,16 @@ class EditorDialog(tk.Toplevel):
         if s["src"] == "de":
             lines.append(f"{self.an}-Quelle:     {fmt(s['a'] + s['d'])} – {fmt(s['b'] + s['d'])}  "
                          f"(Versatz {s['d']:+.3f} s)")
+            lines.append("Tempo:             " + self._tempo_txt(s))
             if abs(s["d"] - s.get("orig_d", s["d"])) > 1e-6:
-                lines.append(f"Ton verschoben um: {(s.get('orig_d', s['d']) - s['d']) * 1000:+.0f} ms")
+                lines.append(f"Verschoben:        von Hand um {(s.get('orig_d', s['d']) - s['d']) * 1000:+.0f} ms "
+                             "(nur verschoben, nicht gedehnt)")
+            if self._kind(s) == "de2":
+                lines.append("Hellblau, weil:    " + "; ".join(self._light_why(s)))
+        for nm, k in (("Übergang Anfang:  ", self.sel), ("Übergang Ende:    ", self.sel + 1)):
+            r = self._trans_reason(k)
+            if r:
+                lines.append(nm + " " + r)
         why = []
         if s.get("check") is not None:
             c = next((c for c in self.checks if c["id"] == s["check"]), None)
@@ -926,8 +1050,18 @@ class EditorDialog(tk.Toplevel):
         if s.get("tc_moved") is not None:
             why.append(f"Übergangsprüfung: Wechsel um {s['tc_moved']:+.2f} s verlegt – die Szene läuft in der "
                        f"{self.an}-Fassung weiter")
+        if s.get("fc_skip") == "doppelt" and getattr(self.job, "fancut", False):
+            tm = s.get("fc_dup_m")
+            why.append(f"Stelle kommt laut Bild schon in der {self.an} vor" +
+                       (f" (Ton-Zeit {fmt(tm)})" if tm is not None else "") +
+                       " – wird NICHT eingesetzt (Rechtsklick: einsetzen)")
+        elif s.get("fc_skip") == "kurz" and getattr(self.job, "fancut", False):
+            why.append("sehr kurzer Einsatz – wird NICHT eingesetzt (Rechtsklick: einsetzen)")
+        elif s.get("fc_skip") and getattr(self.job, "fancut", False):
+            why.append("von dir abgewählt – wird NICHT eingesetzt (Rechtsklick: einsetzen)")
         if s["src"] == "en" and not why:
-            why.append("Szene fehlt in der anzupassenden Fassung")
+            why.append(f"Szene fehlt in der {self.an}" if getattr(self.job, "fancut", False) else
+                       "Szene fehlt in der anzupassenden Fassung")
         if why:
             lines.append("Grund:             " + "; ".join(why))
         vm = s.get("vmatch")
@@ -938,8 +1072,10 @@ class EditorDialog(tk.Toplevel):
                  if j is not None and abs(j) >= 4]
         if jumps:
             lines.append("Pegelsprung:       " + ", ".join(f"{n_} {j:+.0f} dB" for n_, j in jumps) +
-                         "  → Regler oder „Pegel angleichen“")
-        self.gainlbl.config(text=f"{s.get('gain', 0.0):+.1f} dB" + (" (Hand)" if s.get("gain_manual") else ""))
+                         " (hörbarer Lautstärke-Unterschied am Übergang, nach der Korrektur) → Korrektur-Knöpfe "
+                         "oder „Pegel angleichen“")
+        self.gainlbl.config(text=f"{s.get('gain', 0.0):+.1f} dB" + (" (von Hand)" if s.get("gain_manual") else
+                                                                    " (automatisch)" if s.get("gain") else ""))
         self.info.config(text="\n".join(lines))
         self.srcvar.set(s["src"])
         for w in self.chkf.winfo_children():
@@ -1027,6 +1163,7 @@ class EditorDialog(tk.Toplevel):
     def split(self, t):
         segs, i = split_at(self.segs, t)
         if i is None:
+            self.bell()          # zu nah an einer Kante oder am Ende
             return
         self._push()
         self.segs = segs
@@ -1385,10 +1522,110 @@ class EditorDialog(tk.Toplevel):
             m.add_radiobutton(label=txt, value=v, variable=tk.StringVar(value=s["src"]),
                               command=lambda v=v: self.set_src(i, v))
         m.add_separator()
+        if getattr(self.job, "fancut", False) and s["src"] != "de":
+            if s.get("fc_skip"):
+                m.add_command(label="Diese Stelle einsetzen", command=lambda: self._set_skip(i, None))
+            else:
+                m.add_command(label="Diese Stelle NICHT einsetzen", command=lambda: self._set_skip(i, "hand"))
+            m.add_separator()
         m.add_command(label=f"Hier teilen ({fmt(t)})", command=lambda: self.split(t))
+        tp = self._p().time()
+        m.add_command(label=f"Am Abspiel-Zeiger teilen ({fmt(tp)})   [S]", command=lambda: self.split(tp))
         if s["src"] == "de" and abs(s["d"] - s.get("orig_d", s["d"])) > 1e-6:
             m.add_command(label="Verschiebung zurücksetzen", command=lambda: self._reset_slip(i))
+        m.add_separator()
+        if i > 0:
+            m.add_command(label="Übergang am Anfang entfernen (mit vorigem Stück verbinden – dieses Stück gilt)",
+                          command=lambda: self._join(i, False))
+        if i < len(self.segs) - 1:
+            m.add_command(label="Übergang am Ende entfernen (mit nächstem Stück verbinden – dieses Stück gilt)",
+                          command=lambda: self._join(i, True))
         m.tk_popup(e.x_root, e.y_root)
+
+    def _set_skip(self, i, why):
+        self._push()
+        s = dict(self.segs[i], manual=True)
+        if why:
+            s["fc_skip"] = why
+        else:
+            s.pop("fc_skip", None)
+        self.segs[i] = s
+        self._changed(s["a"], s["b"])
+        self._show_info()
+
+    def _tempo_txt(self, s):
+        """Tempo dieses Stücks: fest für die ganze Spur oder (bei schwankendem Tempo) hier gemessen."""
+        try:
+            r = float(self.res.get("ratio", 1.0))
+        except (TypeError, ValueError):
+            r = 1.0
+        tm = self.res.get("warp")
+        if tm is not None:
+            try:
+                x = (s["a"] + s["b"]) / 2 + s["d"]
+                sp = float(WP.de_raw(self.res, x + 0.5) - WP.de_raw(self.res, x - 0.5))
+                return f"schwankend – hier ×{1 / sp:.4f} gedehnt/gestaucht (Tempo-Kurve)".replace(".", ",")
+            except Exception:      # noqa: BLE001
+                return "schwankend (Tempo-Kurve)"
+        if abs(r - 1) < 1e-6:
+            return "unverändert (×1,0000) – nur verschoben, nicht gedehnt"
+        name = self.res.get("tempo_name") or ""
+        return f"×{r:.4f}".replace(".", ",") + " für die ganze Spur" + (f" ({name})" if name else "") + \
+            " – gedehnt, nicht nur verschoben"
+
+    def _light_why(self, s):
+        out = []
+        if s.get("manual"):
+            out.append("von Hand geändert")
+        if abs(s["d"] - s.get("orig_d", s["d"])) > 1e-6:
+            out.append("Ton von Hand verschoben")
+        if s.get("check") is not None:
+            out.append("Prüfpunkt")
+        if s.get("reorder"):
+            out.append("Szene steht in der Fassung an anderer Stelle (umgestellt)")
+        return out or ["geändert"]
+
+    def _trans_reason(self, k):
+        """Warum gibt es den Übergang vor Stück k? (Text oder None am Anfang/Ende)"""
+        if k is None or k <= 0 or k >= len(self.segs):
+            return None
+        p, c = self.segs[k - 1], self.segs[k]
+        names = dict(de=self.an, en=self.rn, sil="Stille")
+        if p["src"] != c["src"]:
+            r = f"Quelle wechselt von {names[p['src']]} zu {names[c['src']]}"
+            if c.get("glitch") or p.get("glitch"):
+                r += " (Empfangsfehler überbrückt)"
+            return r
+        if c["src"] == "de":
+            dd = c["d"] - p["d"]
+            if abs(dd) < 0.0005:
+                return "keine Änderung – per Rechtsklick „Stücke verbinden“"
+            if abs(dd) < 0.05:
+                return (f"Versatz ändert sich um {dd * 1000:+.0f} ms (feine Nachführung, hält den Ton synchron – "
+                        "nicht gedehnt)")
+            if dd > 0:
+                return (f"Schnitt: {self.an} – hier werden {dd:.2f} s übersprungen (gibt es in {self.rn} "
+                        "nicht)").replace(".", ",", 1)
+            return f"Schnitt: {self.an} springt hier {-dd:.2f} s zurück".replace(".", ",", 1)
+        if p.get("fc_skip") != c.get("fc_skip"):
+            return "Wechsel einsetzen / nicht einsetzen"
+        if abs(p.get("gain", 0.0) - c.get("gain", 0.0)) >= 0.05:
+            return f"Lautstärke-Korrektur ändert sich ({p.get('gain', 0.0):+.1f} → {c.get('gain', 0.0):+.1f} dB)"
+        return "keine Änderung – per Rechtsklick „Stücke verbinden“"
+
+    def _join(self, i, with_next):
+        """Übergang entfernen: das gewählte Stück übernimmt den Bereich des Nachbarn (Quelle, Versatz, Lautstärke)."""
+        j = i + 1 if with_next else i - 1
+        if not (0 <= j < len(self.segs)):
+            return
+        self._push()
+        a, b = min(self.segs[i]["a"], self.segs[j]["a"]), max(self.segs[i]["b"], self.segs[j]["b"])
+        keep = dict(self.segs[i], a=a, b=b, manual=True)
+        keep.pop("check", None)
+        lo = min(i, j)
+        self.segs = self.segs[:lo] + [keep] + self.segs[lo + 2:]
+        self.sel = lo
+        self._changed(a, b, keep_t=(a + b) / 2)
 
     def _reset_slip(self, i):
         self._push()
@@ -1399,6 +1636,8 @@ class EditorDialog(tk.Toplevel):
     def _close(self):
         try:
             self.thumbs.stop = True
+            if self.mthumbs is not None:
+                self.mthumbs.stop = True
             self._p().close()
             self.pv.close()
         except Exception as e:      # noqa: BLE001
@@ -1406,6 +1645,13 @@ class EditorDialog(tk.Toplevel):
 
     def ok(self):
         self.result = [{k: v for k, v in s.items() if k not in ("orig_a",)} for s in self.segs]
+        self._close()
+        self.destroy()
+
+    def pause(self):
+        """Bearbeitungsstand als Projekt speichern und den Auftrag beenden (später „Projekt laden“)."""
+        self.result = dict(pause=True, segs=[{k: v for k, v in s.items() if k not in ("orig_a",)}
+                                             for s in self.segs])
         self._close()
         self.destroy()
 
@@ -1419,7 +1665,7 @@ class EditorDialog(tk.Toplevel):
 
 def run_editor(master, data):
     dlg = EditorDialog(master, data)
-    dlg.transient(master)
+    # ohne transient(): unter Windows bekommt das Fenster so Minimieren/Maximieren-Knöpfe
     dlg.grab_set()
     master.wait_window(dlg)
     return dlg.result

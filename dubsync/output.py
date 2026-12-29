@@ -167,6 +167,9 @@ def write_chapters(path, chapters, total):
 # ---------------------------------------------------------------------------
 # MKV
 # ---------------------------------------------------------------------------
+WARN = None   # optional: Funktion für Hinweise im Protokoll/Bericht (setzt die Pipeline)
+
+
 def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, subs=(),
             chapters_path=None, progress=None, meta=None):
     """audios: [(pfad, sprache3, titel)] – neue Spuren (erste = Haupt-Spur).
@@ -181,7 +184,7 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
         # Videodatei, wartet es dort auf den nächsten Untertitel und schreibt die neue Tonspur als
         # Block weit hinten in die Datei – Player bleiben dann hängen (Fehler bis 1.9.1).
         side = out_path[:-4] + ".untertitel.mks"
-        xc = [ff.FFMPEG, "-v", "error", "-y", "-i", vp, "-map", "0:s", "-c", "copy"]
+        xc = [ff.FFMPEG, "-v", "error", "-y", "-fflags", "+genpts", "-i", vp, "-map", "0:s", "-c", "copy"]
         if any(s["codec"] == "mov_text" for s in video_info["subs"]):
             xc += ["-c:s", "srt"]  # MP4-Untertitel können nicht 1:1 ins MKV
         xc += ["-f", "matroska", side]
@@ -192,8 +195,18 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
                 os.remove(side)
             raise
     try:
-        _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, chapters_path,
-             (lambda f: P(0.3 + 0.7 * f)) if side else P, side, meta)
+        try:
+            _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, chapters_path,
+                 (lambda f: P(0.3 + 0.7 * f)) if side else P, side, meta)
+        except RuntimeError as e:
+            if not chapters_path:
+                raise
+            # Notfall: ohne Kapitel noch einmal – lieber eine fertige Datei ohne Kapitel als gar keine
+            ff.dbg(f"[MKV] Zusammenfügen fehlgeschlagen, neuer Versuch ohne Kapitel: {str(e)[-300:]}")
+            _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, None,
+                 (lambda f: P(0.3 + 0.7 * f)) if side else P, side, meta)
+            if WARN is not None:
+                WARN("MKV ohne Kapitel geschrieben – mit Kapiteln hat ffmpeg die Datei nicht schreiben können.")
     finally:
         if side and os.path.exists(side):
             os.remove(side)
@@ -202,7 +215,10 @@ def mux_mkv(video_info, audios, offset, out_path, keep_orig, default_audio=0, su
 def _mux(video_info, audios, offset, out_path, keep_orig, default_audio, subs, chapters_path, P, side,
          meta=None):
     vp = video_info["path"]
-    cmd = [ff.FFMPEG, "-v", "error", "-y", "-i", vp]
+    # +genpts: XviD/DivX aus AVI (auch in MKV umverpackt) hat Bilder ohne Zeitstempel. Ohne das bricht ffmpeg
+    # beim Zusammenfügen mit „Can't write packet with unknown timestamp“ ab (gemeldet wird dabei oft eine
+    # andere Spur, z. B. die neue Tonspur oder die Untertitel). Vorhandene Zeitstempel bleiben unverändert.
+    cmd = [ff.FFMPEG, "-v", "error", "-y", "-fflags", "+genpts", "-i", vp]
     idx = 1
     a_idx = []
     for pth, lang, title in audios:

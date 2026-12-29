@@ -18,7 +18,7 @@ def main(argv=None):
     ap.add_argument("--format", default="Wie anzupassende Spur (automatisch)")
     ap.add_argument("--ref-lang", default="en")
     ap.add_argument("--adj-lang", default="de")
-    ap.add_argument("--channels", default="auto")
+    ap.add_argument("--channels", default="best", help="best (beste der beiden, Standard), auto (wie anzupassende Spur), stereo, 5.1, 7.1, mono")
     ap.add_argument("--bitrate", default="")
     ap.add_argument("--no-mkv", action="store_true")
     ap.add_argument("--subs-file", default="")
@@ -41,6 +41,27 @@ def main(argv=None):
     ap.add_argument("--project", default="")
     ap.add_argument("--extra-tracks", default="", help="weitere Spuren der anzupassenden Datei, z. B. 1,2")
     ap.add_argument("--adj-subs-track", type=int, default=None)
+    ap.add_argument("--teile", choices=["none", "list", "exact", "fast"], default="none",
+                    help="Teile/Schnittlisten ausgeben (list = EDL+OTIO, exact/fast = dazu Einzeldateien)")
+    ap.add_argument("--max", action="store_true", help="Maximale Genauigkeit (sehr langsam)")
+    ap.add_argument("--no-upmix", action="store_true", help="Stereo-Stellen nicht auf 5.1/7.1 verteilen")
+    ap.add_argument("--fanedit", action="store_true", help="Fanedit-Schnittliste (Schnittfolge der anzupassenden Fassung)")
+    ap.add_argument("--auch-tonspur", action="store_true", help="MKV und zusätzlich die Tonspur als Datei")
+    ap.add_argument("--fancut", action="store_true",
+                    help="Fan-Cut: --de = Hauptfassung (komplett), --en = Ergänzung (liefert fehlende Szenen)")
+    ap.add_argument("--fc-full", action="store_true", help="Fan-Cut komplett neu kodieren (statt Smart-Cut)")
+    ap.add_argument("--fc-encoder", default="x264", choices=["x264", "x265", "nvenc_h264", "nvenc_hevc"])
+    ap.add_argument("--fc-crf", type=float, default=18.0)
+    ap.add_argument("--fc-preset", default="slow")
+    ap.add_argument("--fc-res", default="keep")
+    ap.add_argument("--fc-deint", default="auto", choices=["auto", "bwdif", "ivtc", "off"])
+    ap.add_argument("--fc-interp", action="store_true", help="Bildrate mit Zwischenbildern umrechnen")
+    ap.add_argument("--fc-crop", default="", help="Zuschnitt der Ergänzung von Hand: links,oben,rechts,unten "
+                    "in Bildpunkten (negativ = Rand anfügen), z. B. 8,60,8,60")
+    ap.add_argument("--fc-min", type=float, default=3.0, help="Einsätze kürzer als so viele Sekunden nicht "
+                    "automatisch einsetzen (0 = alle)")
+    ap.add_argument("--fc-no-color", action="store_true")
+    ap.add_argument("--fc-no-bars", action="store_true")
     a = ap.parse_args(argv)
     job = Job(en_path=a.en, en_track=a.en_track, de_path=a.de, de_track=a.de_track, out_dir=a.out,
               fmt=a.format, channels=a.channels, bitrate=a.bitrate, mux_mkv=not a.no_mkv,
@@ -49,7 +70,19 @@ def main(argv=None):
               detect_errors=not a.no_errors, allow_reorder=not a.no_reorder, project_file=a.project,
               video_match=not a.no_video, video_hw=not a.no_video_hw, tv_recording=not a.not_tv,
               sensitivity="tolerant" if a.tolerant else "normal",
-              extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()))
+              extra_tracks=tuple(int(x) for x in a.extra_tracks.split(",") if x.strip()),
+              parts_mode=a.teile, upmix=not a.no_upmix, max_precision=a.max, fanedit=a.fanedit, audio_copy=a.auch_tonspur)
+    if a.fancut:
+        job.fancut, job.fc_smart, job.fc_encoder, job.fc_crf = True, not a.fc_full, a.fc_encoder, a.fc_crf
+        job.fc_preset, job.fc_res, job.fc_deint = a.fc_preset, a.fc_res, a.fc_deint
+        job.fc_fpsconv = "interp" if a.fc_interp else "drop"
+        job.fc_color, job.fc_bars, job.fc_frame_review = not a.fc_no_color, not a.fc_no_bars, False
+        job.fc_min_s = max(0.0, a.fc_min)
+        if a.fc_crop:
+            from .fancut import parse_crop
+            if not parse_crop(a.fc_crop):
+                ap.error("--fc-crop: vier Zahlen links,oben,rechts,unten")
+            job.fc_frame, job.fc_crop = "manual", a.fc_crop
     if a.adj_subs_track is not None:
         job.adj_subs_mode, job.adj_subs_track = "track", a.adj_subs_track
     if a.subs_auto:

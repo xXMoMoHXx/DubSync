@@ -9,6 +9,7 @@ from tkinter import messagebox, ttk
 
 from . import branding as B
 from . import namesearch as N
+from . import scrollframe as SF
 from . import theme as TH
 
 KINDS = {"Automatisch": None, "Serie": "tv", "Film": "movie"}
@@ -101,8 +102,7 @@ class NameDialog(tk.Toplevel):
         self._name_changed()
         self._preview()
         self.after(100, self._poll)
-        self.geometry("1180x760")
-        self.minsize(980, 620)
+        SF.fit_window(self, 1180, 760, 980, 620)
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW", self.destroy)
 
@@ -145,7 +145,7 @@ class NameDialog(tk.Toplevel):
             self.src_nodes[s] = self.tree.insert("", "end", text=label, open=True)
         if not (self.ctx.get("tmdb_key") or "").strip():
             self.tree.insert(self.src_nodes["TMDB"], "end",
-                             text="(kein TMDB-Schlüssel – kostenlos auf themoviedb.org, unter „3. Optionen“ eintragen)")
+                             text="(kein TMDB-Schlüssel – kostenlos auf themoviedb.org, unter „Einstellungen …“ eintragen)")
 
         f = ttk.LabelFrame(left, text=" Name ", padding=6)
         f.pack(fill="x", pady=(6, 0))
@@ -224,7 +224,7 @@ class NameDialog(tk.Toplevel):
         self.sel_lbl.pack(anchor="w", pady=(4, 0))
 
         bot = ttk.Frame(self, padding=(10, 4, 10, 10))
-        bot.pack(fill="x")
+        bot.pack(fill="x", side="bottom", before=pw)     # Knöpfe bleiben auch auf kleinen Bildschirmen sichtbar
         pv = ttk.Frame(bot)
         pv.pack(fill="x")
         ttk.Label(pv, text="Dateiname:").pack(side="left")
@@ -306,7 +306,7 @@ class NameDialog(tk.Toplevel):
         if key:
             jobs.append(("TMDB", lambda: N.tmdb_search(key, q, year, kind)))
         else:
-            self.tree.insert(self.src_nodes["TMDB"], "end", text="(kein TMDB-Schlüssel – unter „3. Optionen“ eintragen)")
+            self.tree.insert(self.src_nodes["TMDB"], "end", text="(kein TMDB-Schlüssel – unter „Einstellungen …“ eintragen)")
         jobs.append(("Wikipedia DE", lambda: N.wiki_search("de", q, kind)))
         jobs.append(("Wikipedia EN", lambda: N.wiki_search("en", q, kind)))
         if kind != "movie":
