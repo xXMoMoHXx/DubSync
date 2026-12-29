@@ -1,4 +1,4 @@
-DubSync – Version 2.2 Test F
+DubSync – Version 2.2 Beta
 =======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -107,7 +107,7 @@ einem aufgeräumten EXE-Ordner), die Einstellungen bleiben erhalten.
 
 BEDIENUNG
 ---------
-Das Hauptfenster passt ab 1366×768 ohne Bildlauf (neu in 2.2 Test F); nur bei sehr
+Das Hauptfenster passt ab 1366×768 ohne Bildlauf (neu in 2.2); nur bei sehr
 kleinem Bildschirm oder sehr großer Schrift erscheint eine Bildlaufleiste. Die Fenster-
 größe wird gemerkt. Was nur für Dubben bzw. nur für den Fan-Cut gilt, wird im jeweils
 anderen Modus ausgeblendet.
@@ -130,7 +130,7 @@ anderen Modus ausgeblendet.
 
 2. Ausgabe
    - Zielformat (wird beim Start abgefragt), Bitrate, Kanäle, Abtastrate.
-   - Kanäle (neu in 2.2 Test F), Standard "Automatisch – beste der beiden": Die fertige
+   - Kanäle (neu in 2.2), Standard "Automatisch – beste der beiden": Die fertige
      Spur bekommt die höhere Kanalzahl von Referenz und anzupassender Spur (höchstens
      7.1 bzw. was das Format kann). Stücke mit weniger Kanälen werden hochgerechnet
      (Pseudo-5.1/7.1), siehe KANÄLE UND PSEUDO-5.1. "Wie anzupassende Spur" = nie
@@ -149,7 +149,7 @@ anderen Modus ausgeblendet.
    - Lautstärke angleichen, Tempo erkennen (PAL, frei gemessen, schwankend),
      Kapitelmarken. Hörproben der Übergänge und der Bericht werden immer erstellt.
    - Maximale Genauigkeit (neu in 2.2), siehe MAXIMALE GENAUIGKEIT.
-   - Fest eingestellt seit 2.2 Test F (nicht mehr wählbar): Überblendung an Schnitten
+   - Fest eingestellt seit 2.2 (nicht mehr wählbar): Überblendung an Schnitten
      20 ms, Versatz-Suche bis 15 Minuten, Empfindlichkeit "Normal".
    - Teile zum Nachbearbeiten (jetzt unter "Einstellungen …"), siehe TEILE UND
      SCHNITTLISTEN.
@@ -213,8 +213,8 @@ sicher entscheiden kann, wird ein Prüfpunkt mit Befund und Vorschlag:
    Abschnitt passt nicht      Bild (und Ton) passen nicht – evtl. bessere Stelle gefunden
    Sehr weit entfernt         Zuordnung weit weg von der Umgebung und nicht eindeutig
    Doppelt verwendet          derselbe Teil würde zweimal eingesetzt
-KANÄLE UND PSEUDO-5.1 (neu in 2.2 Test F)
------------------------------------------
+KANÄLE UND PSEUDO-5.1 (neu in 2.2)
+----------------------------------
 Gilt für Dubben und Fan-Cut. Haben die Fassungen verschieden viele Kanäle, bekommt die
 fertige Spur die bessere Kanalzahl, z. B. deutsche Spur Stereo + Referenz 5.1 →
 fertige Spur 5.1: Die eingefügten Stellen bleiben echtes 5.1, die deutschen Stücke
@@ -286,13 +286,13 @@ WAS BEDEUTEN FARBEN, TEMPO UND dB? (neu in 2.2)
   Stücke von Hand (Strg+Z macht es rückgängig).
 
 KLEINE BILDSCHIRME (neu in 2.2)
-Hauptfenster, Kontrollfenster und "Name suchen" passen sich kleinen Bildschirmen an
-(z. B. 1280×720). Was nicht hineinpasst, lässt sich mit dem Mausrad bzw. der Bildlaufleiste
-rechts erreichen; im Kontrollfenster bleiben Timeline und "Übernehmen und schreiben"
+Das Hauptfenster passt ab 1366×768 ohne Bildlauf. Kontrollfenster und "Name suchen"
+passen sich kleinen Bildschirmen an (z. B. 1280×720). Was nicht hineinpasst, lässt sich
+mit dem Mausrad bzw. der Bildlaufleiste rechts erreichen; im Kontrollfenster bleiben Timeline und "Übernehmen und schreiben"
 immer sichtbar.
 
 DARSTELLUNG UND SCHRIFTGRÖSSE (neu in 2.1)
-Menü "Ansicht" (oder "3. Optionen" → "Darstellung"): Hell, Dunkel oder Wie Windows
+Menü "Ansicht" (oder "Einstellungen …" → "Darstellung"): Hell, Dunkel oder Wie Windows
 (folgt der Windows-Einstellung "App-Modus"). Gilt auch für das Kontrollfenster.
 Schrift größer/kleiner: Strg + / Strg − ; Strg 0 = normale Größe. Beides wird gespeichert.
 
@@ -302,7 +302,7 @@ Beim ersten Klick auf das X fragt DubSync, was passieren soll:
 - In den Infobereich verkleinern (Symbol unten rechts neben der Uhr; Doppelklick oder
   Rechtsklick → "DubSync öffnen" holt das Fenster zurück, Rechtsklick → "Beenden")
 - DubSync beenden
-Die Wahl wird gespeichert. Ändern: "3. Optionen" → "Beim Schließen (X)".
+Die Wahl wird gespeichert. Ändern: "Einstellungen …" → "Beim Schließen (X)".
 "Datei → Beenden" beendet DubSync immer. Läuft DubSync verkleinert weiter, meldet
 Windows, wenn alle Aufträge fertig sind (mit Ampel), und das Fenster kommt von selbst
 zurück, sobald eine Entscheidung nötig ist (z. B. das Kontrollfenster).
@@ -354,7 +354,7 @@ ungenutzte Teile der anzupassenden Fassung.
 
 TEILE UND SCHNITTLISTEN (neu in 2.2)
 ------------------------------------
-"3. Optionen" → "Teile zum Nachbearbeiten ausgeben":
+"Einstellungen …" → "Nachbearbeiten im Schnittprogramm" → "Teile ausgeben":
 - Nur Schnittliste: <Name>.Schnittliste.edl und <Name>.Schnittliste.otio. Jedes Stück
   der fertigen Fassung, fortlaufend nummeriert, mit Quelldatei und Zeiten.
   EDL (CMX3600) lesen DaVinci Resolve, Premiere, Shotcut und Kdenlive; die .otio-Datei
@@ -364,7 +364,7 @@ TEILE UND SCHNITTLISTEN (neu in 2.2)
   und Ton, neu kodiert (H.264, Ton FLAC), Tempo an die Referenz angeglichen. Dauert.
 - Dazu Einzeldateien schnell: wie oben, aber nur kopiert. Geht sehr schnell, die Schnitte
   sind aber nur an Schlüsselbildern genau (oft bis zu einige Sekunden daneben).
-- Fanedit-Schnittliste (eigener Haken): <Name>.Fanedit.edl/.otio. Die Schnittfolge der
+- Fanedit-Schnittliste (eigener Haken, ebenfalls unter "Einstellungen …"): <Name>.Fanedit.edl/.otio. Die Schnittfolge der
   ANZUPASSENDEN Fassung, aber überall, wo es geht, mit dem Bild der Referenz – z. B. eine
   deutsche Kinofassung mit dem HD-Bild einer längeren Blu-ray. Stellen, die es nur in der
   anzupassenden Fassung gibt, nehmen deren eigenes Bild. Als Ton liegt die komplette
@@ -412,7 +412,7 @@ MAXIMALE GENAUIGKEIT (neu in 2.2)
 - Tempo-Verlauf wird immer geprüft und feiner: erst alle 3 Sekunden, dann jede Sekunde
   überall dort, wo sich das Tempo ändert, die Übereinstimmung schwach ist oder eine Szene
   anfängt/aufhört. Ab etwa 20 Minuten Film laufen dabei alle Prozessorkerne gleichzeitig
-  (seit 2.2 Test D; mit der Umgebungsvariable DUBSYNC_KERNE=1 nur ein Kern). Klappt das
+  (mit der Umgebungsvariable DUBSYNC_KERNE=1 nur ein Kern). Klappt das
   nicht, wird automatisch auf einem Kern gerechnet.
 - Tempo-Erkennung mit 120 statt 40 Messstellen, Feinabgleich alle 5 statt 20 Sekunden.
 - Bildabgleich Bild für Bild in der vollen Bildrate der Datei (bis 60 Bilder/s).
@@ -424,7 +424,7 @@ MAXIMALE GENAUIGKEIT (neu in 2.2)
   messbar, z. B. nur Dialog ohne gemeinsame Geräusche).
 - Bericht: Abschnitt "Genauigkeit" mit Median, 95-%-Wert, größter Abweichung und den
   schlechtesten Stellen.
-Dauer: etwa zwei- bis fünfmal so lange wie normal (seit 2.2 Test D deutlich schneller).
+Dauer: etwa zwei- bis fünfmal so lange wie normal.
 
 NAME SUCHEN (neu in 2.1)
 ------------------------
@@ -437,8 +437,8 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
   "Folge 12" bzw. "Teil 2" die Folgennummer. "fernsehserien.de im Browser öffnen" zeigt die
   Seite dort zum Nachschauen an.
 - TMDB braucht einen eigenen, kostenlosen Schlüssel: Konto auf themoviedb.org anlegen,
-  unter Einstellungen → API einen Schlüssel anfordern und unter "3. Optionen" →
-  "TMDB-Schlüssel" eintragen (API-Schlüssel oder Lesezugriffs-Token). Er wird nur an
+  unter Einstellungen → API einen Schlüssel anfordern und in DubSync unter
+  "Einstellungen …" → "TMDB-Schlüssel" eintragen (API-Schlüssel oder Lesezugriffs-Token). Er wird nur an
   TMDB gesendet, lokal gespeichert und nicht in den Fehlerbericht gepackt.
 - Bei Serien die Serie anklicken: Die Folgenliste wird geladen und die passende Folge
   wird über den TITEL gesucht (erst danach über die Nummer), denn die Zählweisen
@@ -457,7 +457,7 @@ Reiter "2. Ausgabe" → "Name suchen …". Gesucht wird nur auf Knopfdruck.
   Ende vor "-Gruppe". Hervorgehoben = steht schon im Namen; ein zweiter Klick entfernt es. Vorbelegt aus dem Video (Auflösung, Codec, HDR/DV), aus dem
   Zielformat der neuen Spur (z. B. DDP5.1), aus den Sprachen (GERMAN, DL bei zwei
   Sprachen, ML bei mehr) und aus dem Original-Dateinamen (Quelle, Dienst). Eigene
-  Kennzeichen unter "3. Optionen" (mit Komma getrennt).
+  Kennzeichen unter "Einstellungen …" (mit Komma getrennt).
 - Trenner (Punkt, Leerzeichen, Unterstrich), Umlaute ersetzen (ä → ae), Jahr in
   Klammern bei Filmen. Die Vorschau zeigt den fertigen Namen.
 - "In die MKV schreiben": Titel in der MKV (Vorschläge oder frei) und die Kennungen
@@ -481,7 +481,7 @@ Oben bei den Quellen: Modus "Fan-Cut". Dann heißen die Felder:
 Beispiel: deutsche Kinofassung in 1080p als Hauptfassung, längere VHS-Aufnahme als
 Ergänzung. Die Sprache ist egal (deutsch/deutsch, englisch/englisch oder gemischt).
 
-Neu in 2.2 Test E:
+Außerdem:
 - Gleiche Sprache zuerst: Hat die Hauptfassung eine Tonspur in der Sprache der
   Ergänzung (z. B. Englisch), sucht DubSync die Szenen mit DIESER Spur – das ist viel
   genauer. Deutsch und alle anderen Spuren werden danach genau gleich geschnitten.
@@ -503,9 +503,9 @@ Neu in 2.2 Test E:
   die kopierten Stücke und baut höchstens einmal gezielt nach (kein blindes Neubauen).
 - Name: Ergebnis heißt automatisch "<Hauptfassung>.FanCut.mkv".
 
-AUSSCHNITT-FENSTER (neu in 2.2 Test E)
+AUSSCHNITT-FENSTER (neu in 2.2)
 Zwei Wege (Reiter "Fan-Cut"):
-- Vor dem Start (neu in Test F): Knopf "Ausschnitt einstellen (Crop-Fenster) …",
+- Vor dem Start: Knopf "Ausschnitt einstellen (Crop-Fenster) …",
   sobald beide Dateien gewählt sind. Der Ausschnitt gilt dann für alle eingesetzten
   Szenen. Da vor der Analyse noch nicht feststeht, welche Szenen eingesetzt werden,
   zeigt der Regler Stellen aus dem ganzen Film; die Hauptfassung rechts ist nur
@@ -605,7 +605,7 @@ ERGEBNIS (im Zielordner)
 FEHLER MELDEN
 -------------
 Diese Version ist eine Testversion. Rückmeldungen helfen sehr!
-1. Haken "Debug-Modus" über dem Protokoll setzen (geht auch während der Arbeit).
+1. Haken "Debug-Modus" setzen – im Protokoll-Fenster oder unter "Einstellungen …" (geht auch während der Arbeit).
 2. Menü Hilfe → "Fehlerbericht erstellen". Das erzeugt eine ZIP mit Protokoll,
    Systeminfos, Bericht und Projekt. Benutzername und persönliche Ordner werden dabei
    automatisch entfernt, der DeepL-Schlüssel ist nie enthalten. Bei einem Fehler bietet

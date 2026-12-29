@@ -14,7 +14,7 @@ import json
 import re
 import urllib.request
 
-VERSION = "2.2 Test F"
+VERSION = "2.2 Beta"
 UPDATE_URL = "https://raw.githubusercontent.com/xXMoMoHXx/DubSync/main/version.json"
 RELEASES_URL = "https://github.com/xXMoMoHXx/DubSync/releases"
 

@@ -2220,7 +2220,7 @@ class App(tk.Tk):
             self._quit()
 
     def _ask_close(self):
-        """Fragt einmal, was das X tun soll. Die Antwort wird gespeichert (änderbar unter Optionen)."""
+        """Fragt einmal, was das X tun soll. Die Antwort wird gespeichert (änderbar unter Einstellungen)."""
         dlg = tk.Toplevel(self)
         dlg.title(APP)
         dlg.transient(self)
@@ -2230,7 +2230,7 @@ class App(tk.Tk):
         fr.pack(fill="both", expand=True)
         ttk.Label(fr, text="Was soll beim Schließen passieren?", font="DSBig").pack(anchor="w")
         ttk.Label(fr, text="Deine Wahl wird gespeichert und gilt ab jetzt immer.\nÄndern kannst du sie jederzeit "
-                           "unter „3. Optionen“, Zeile „Beim Schließen (X)“.", style="Hint.TLabel",
+                           "unter „Einstellungen …“, Zeile „Beim Schließen (X)“.", style="Hint.TLabel",
                   justify="left").pack(anchor="w", pady=(4, 12))
 
         def pick(v):
