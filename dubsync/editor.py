@@ -1592,7 +1592,7 @@ class EditorDialog(tk.Toplevel):
         p, c = self.segs[k - 1], self.segs[k]
         names = dict(de=self.an, en=self.rn, sil="Stille")
         if p["src"] != c["src"]:
-            r = f"Quelle wechselt {names[p['src']]} → {names[c['src']]}"
+            r = f"Quelle wechselt von {names[p['src']]} zu {names[c['src']]}"
             if c.get("glitch") or p.get("glitch"):
                 r += " (Empfangsfehler überbrückt)"
             return r

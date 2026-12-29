@@ -1347,6 +1347,57 @@ def analyze_look(job, m_v, e_v, e_kind, pairs, mbars, log):
 LOOK_VARIANTS = {}
 
 
+def visible_fill_region(e_v, m_v, mbars, box=None):
+    """Vorschlag ohne Bildvergleich: Der sichtbare Teil der Hauptfassung (ohne ihre Balken) wird mit dem größten
+    passenden Ausschnitt der Ergänzung ohne deren schwarze Ränder gefüllt (mittig). Der Bereich wird auf das ganze
+    Bild der Hauptfassung erweitert, die Balken legen sich darüber."""
+    box = box or content_box(e_v)
+    MW, MH = disp_size(m_v)
+    sm = float(m_v["sar"])
+    t, b, l, r = mbars or (0, 0, 0, 0)
+    vw, vh = max(16.0, MW - (l + r) * sm), max(16.0, MH - t - b)
+    av = vw / vh
+    if box["w"] / box["h"] > av:
+        h = box["h"]
+        w = h * av
+    else:
+        w = box["w"]
+        h = w / av
+    x = box["x"] + (box["w"] - w) / 2
+    y = box["y"] + (box["h"] - h) / 2
+    k = w / vw                     # Bildpunkte der Ergänzung je Bildpunkt der Hauptfassung
+    return dict(x=x - l * sm * k, y=y - t * k, w=MW * k, h=MH * k, q=None)
+
+
+def prestart_ctx(en_path, de_path, crop=None, bars_on=True, n=12):
+    """Crop-Fenster VOR dem Start (ohne Analyse): Bilder an gleichmäßig verteilten Stellen der Ergänzung; zum
+    Vergleich die Hauptfassung an ungefähr derselben Stelle (anteilig). Rückgabe (ctx, e_v)."""
+    m_v, e_v = probe_video(de_path), probe_video(en_path)
+    mbars = bars(m_v)
+    box = content_box(e_v)
+    V = dict(fill=visible_fill_region(e_v, m_v, mbars, box), full=full_region(e_v, m_v, box))
+    auto = {"fill": ("Automatik: Bild füllen (ohne schwarze Ränder)", region_to_crop(V["fill"], e_v)),
+            "full": ("Ganzes Bild der Ergänzung (mit Rändern auf Seitenverhältnis)", region_to_crop(V["full"], e_v))}
+    ed = float(e_v["duration"] or 0) or 600.0
+    md = float(m_v["duration"] or 0) or ed
+    e0, m0 = float(e_v.get("fstart") or 0), float(m_v.get("fstart") or 0)
+    samples = []
+    for k in range(n):
+        te = ed * (0.05 + 0.9 * k / max(1, n - 1))
+        samples.append(dict(kind="pair", t=e0 + te,
+                            label=f"Ergänzung {ff.fmt_time(te, ms=False)} (Hauptfassung ungefähr gleiche Stelle)"))
+    deint = (e_v.get("field_order") or "progressive") not in ("progressive", "unknown")
+    ctx = dict(e_size=(e_v["width"], e_v["height"]), sar=float(e_v["sar"]), m_disp=disp_size(m_v),
+               crop=tuple(crop) if crop else auto["fill"][1], auto=auto,
+               txt=("Ausschnitt für alle eingesetzten Szenen festlegen. Welche Szenen eingesetzt werden, steht erst "
+                    "nach der Analyse fest – der Regler zeigt deshalb Stellen aus dem ganzen Film. Die Hauptfassung "
+                    "rechts ist nur ungefähr dieselbe Stelle (zum Vergleich von Größe und Rändern)."),
+               color=False, color_params=None, bars=bool(bars_on), m_bars=mbars, samples=samples, prestart=True,
+               e_frame=lambda t: grab_rgb(e_v, t, deint=deint),
+               m_frame=lambda t: grab_rgb(m_v, m0 + (t - e0) * md / ed, sdr=True))
+    return ctx, e_v
+
+
 def make_e_filters(job, m_v, e_v, e_kind, reg, mbars, color_lut, color_conv):
     rate_m = float(m_v["fps"])
     pf = m_v["pix_fmt"] if m_v["bits"] > 8 else "yuv420p"
@@ -1516,7 +1567,7 @@ def m_chapters(m_info, parts, inserts_label):
 
 
 # ---------------------------------------------------------------------------
-# Externe Bearbeitung (z. B. eigener VHS-Upscaler)
+# Externe Bearbeitung (anderes Programm)
 # ---------------------------------------------------------------------------
 def export_for_external(parts, e_v, folder, log, P=None):
     """Eingesetzte Szenen verlustfrei (FFV1, Original-Halbbilder/Bildrate) in einen Ordner schreiben."""
@@ -1745,7 +1796,7 @@ def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forc
             os.makedirs(done_dir, exist_ok=True)
             T.update(1.0, "Warte auf die bearbeiteten Szenen")
             ok = ask(f"Die {len(todo)} eingesetzten Szenen liegen jetzt verlustfrei in\n{os.path.join(base, '1_Original')}"
-                     f"\n\nBitte bearbeiten (z. B. mit dem VHS-Upscaler) und die Ergebnisse mit gleichem Dateinamen "
+                     f"\n\nBitte bearbeiten und die Ergebnisse mit gleichem Dateinamen "
                      f"(Endung egal) in\n{done_dir}\nablegen.\n\nJa = bearbeitete Szenen verwenden, "
                      "Nein = Originale verwenden.")
             if ok:
@@ -1812,19 +1863,25 @@ def run(job, res, segs, en_info, de_info, ea, da, log, warns, T, stem, tmp, forc
         et = _pick_e_track(mt, en_info, job.en_track)
         fmt = O.resolve_format(O.SAME_AS_GERMAN, mt)
         spec = O.FORMATS[fmt]
-        C = min(spec["maxch"], O.resolve_channels("auto", mt))
+        C = PL.pick_channels(job, mt, et, spec, warns if ti == 0 else None)
         layout = O.LAYOUTS[C]
+        up = getattr(job, "upmix", True)
+        note = PL.pseudo_note(int(mt["channels"]), C) if up else ""
         SR = mt["sample_rate"] if mt["sample_rate"] in (44100, 48000, 96000) else 48000
         if spec.get("srs") and SR not in spec["srs"]:
             SR = 48000 if 48000 in spec["srs"] else spec["srs"][-1]
-        same = mt["codec"] in ("ac3", "eac3", "dts", "aac", "opus", "mp3")
+        same = mt["codec"] in ("ac3", "eac3", "dts", "aac", "opus", "mp3") and C <= int(mt["channels"])
         br = O.default_bitrate(fmt, C, mt, same)
         out = os.path.join(tmp, f"fc_ton_{ti}.{spec['ext']}")
         title = mt.get("title") or ""
+        if note:
+            title = PL.with_note(title, note) if title else note
+            log(f"Tonspur {ti + 1} ({mt['lang']}): {ff.describe_audio(mt)} – wird auf {layout} hochgerechnet.")
         wcmd = O.writer_cmd(fmt, C, SR, br, out, lang=mt["lang"], title=title)
         delay = PL.calibrate_delay(fmt, C, SR, br, tmp, True)
-        m_cmd = ff.decode_cmd(job.de_path, mt["rel"], SR, layout, pre_filters=[PL.TS_FIX] if m_ts else [])
-        e_pre = ([PL.TS_FIX] if e_ts else []) + (PL.upmix_filter(et["channels"], C) if job.upmix else [])
+        m_pre = ([PL.TS_FIX] if m_ts else []) + (PL.pseudo_filter(int(mt["channels"]), C) if up else [])
+        m_cmd = ff.decode_cmd(job.de_path, mt["rel"], SR, layout, pre_filters=m_pre)
+        e_pre = ([PL.TS_FIX] if e_ts else []) + (PL.pseudo_filter(int(et["channels"]), C) if up else [])
         e_cmd = ff.decode_cmd(job.en_path, et["rel"], SR, layout, pre_filters=e_pre)
         w = subprocess.Popen(wcmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)
         n_total = int(round(total * SR))

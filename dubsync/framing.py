@@ -180,7 +180,8 @@ class CropDialog(tk.Toplevel):
         self.status = ttk.Label(btn, text="", style="Hint.TLabel")
         self.status.pack(side="left")
         ttk.Button(btn, text="Abbrechen", command=self.cancel).pack(side="right")
-        ttk.Button(btn, text="Übernehmen und schreiben", command=self.ok).pack(side="right", padx=6)
+        ttk.Button(btn, text="Übernehmen" if self.ctx.get("prestart") else "Übernehmen und schreiben",
+                   command=self.ok).pack(side="right", padx=6)
         cv = self.cv
         cv.bind("<Configure>", lambda e: self._render())
         self.cv2.bind("<Configure>", lambda e: self._render_result())
@@ -681,7 +682,8 @@ class CropDialog(tk.Toplevel):
             put(res, "Ergebnis")
         elif side:
             put(res, "Ergebnis (Ergänzung im Fan-Cut)")
-            put(m_small, "Hauptfassung an derselben Stelle")
+            put(m_small, "Hauptfassung an ungefähr derselben Stelle" if self.ctx.get("prestart") else
+                "Hauptfassung an derselben Stelle")
         else:
             if m_small is not None:
                 al = float(self.v_alpha.get()) / 100

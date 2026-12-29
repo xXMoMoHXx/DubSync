@@ -1,4 +1,4 @@
-DubSync – Version 2.2 Test E
+DubSync – Version 2.2 Test F
 =======================================
 Tonspuren automatisch an andere Schnittfassungen von Filmen und Serien anpassen.
 
@@ -107,6 +107,18 @@ einem aufgeräumten EXE-Ordner), die Einstellungen bleiben erhalten.
 
 BEDIENUNG
 ---------
+Das Hauptfenster passt ab 1366×768 ohne Bildlauf (neu in 2.2 Test F); nur bei sehr
+kleinem Bildschirm oder sehr großer Schrift erscheint eine Bildlaufleiste. Die Fenster-
+größe wird gemerkt. Was nur für Dubben bzw. nur für den Fan-Cut gilt, wird im jeweils
+anderen Modus ausgeblendet.
+- Protokoll: Knopf "Protokoll anzeigen" (oder Menü Datei) öffnet es in einem eigenen
+  Fenster – verschiebbar, auch auf einen zweiten Bildschirm. Bei einem Hinweis oder
+  Fehler öffnet es sich von selbst. Dort auch Leeren, Speichern und Debug-Modus.
+- Einstellungen: Knopf "Einstellungen …" (oder Menü Datei) – Beim Schließen (X),
+  Darstellung, TMDB- und DeepL-Schlüssel, eigene Kennzeichen, Grafikkarte zum
+  Dekodieren, Spracherkennung (Modell) und "Rechnen auf", Teile/Schnittlisten zum
+  Nachbearbeiten, Fanedit-Schnittliste, Debug-Modus.
+
 1. Quellen
    - Referenz-Fassung: bestimmt Länge und Bild (Video oder nur Ton) + ihre Sprache.
    - Anzupassende Fassung: die Spur, die passend gemacht wird + ihre Sprache.
@@ -118,6 +130,11 @@ BEDIENUNG
 
 2. Ausgabe
    - Zielformat (wird beim Start abgefragt), Bitrate, Kanäle, Abtastrate.
+   - Kanäle (neu in 2.2 Test F), Standard "Automatisch – beste der beiden": Die fertige
+     Spur bekommt die höhere Kanalzahl von Referenz und anzupassender Spur (höchstens
+     7.1 bzw. was das Format kann). Stücke mit weniger Kanälen werden hochgerechnet
+     (Pseudo-5.1/7.1), siehe KANÄLE UND PSEUDO-5.1. "Wie anzupassende Spur" = nie
+     hochrechnen; Stereo/5.1/7.1/Mono = fest (weniger Kanäle = heruntermischen).
    - Ausgabe (neu in 2.2): "MKV mit Video", "Nur Tonspur" (nur die fertige Tonspur als
      Datei, ohne Video) oder "Beides" (MKV und die Tonspur zusätzlich als eigene Datei).
    - Original-Spuren behalten, Name der neuen Spur,
@@ -130,20 +147,19 @@ BEDIENUNG
 
 3. Optionen
    - Lautstärke angleichen, Tempo erkennen (PAL, frei gemessen, schwankend),
-     Kapitelmarken, Hörproben + Bericht.
+     Kapitelmarken. Hörproben der Übergänge und der Bericht werden immer erstellt.
    - Maximale Genauigkeit (neu in 2.2), siehe MAXIMALE GENAUIGKEIT.
-   - Stereo-Stellen auf alle Lautsprecher verteilen (neu in 2.2, Standard: an): Ist die
-     neue Spur 5.1/7.1, die Referenz aber nur Stereo, kommt die Sprache der eingefügten
-     Stellen in den Center und der Raumanteil nach hinten. Ohne diese Option liefen die
-     Stellen nur vorne links/rechts, Center und hinten wären dort stumm.
-   - Teile zum Nachbearbeiten ausgeben (neu in 2.2), siehe TEILE UND SCHNITTLISTEN.
+   - Fest eingestellt seit 2.2 Test F (nicht mehr wählbar): Überblendung an Schnitten
+     20 ms, Versatz-Suche bis 15 Minuten, Empfindlichkeit "Normal".
+   - Teile zum Nachbearbeiten (jetzt unter "Einstellungen …"), siehe TEILE UND
+     SCHNITTLISTEN.
    - Vor dem Schreiben prüfen: öffnet das Prüf-Fenster (siehe unten).
    - Umgestellte Szenen erkennen: sucht jede Szene im ganzen Film.
    - Bildabgleich (Standard: an): wird automatisch genutzt, wenn Referenz und
      anzupassende Datei ein Video haben. Kostet etwas Zeit (beide Videos werden einmal
      gelesen), macht die Erkennung aber deutlich sicherer – vor allem bei Dialogszenen,
      TV-Aufnahmen und kurzen oder umgestellten Szenen. "Grafikkarte zum Dekodieren
-     nutzen" beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
+     nutzen" (unter "Einstellungen …") beschleunigt das Lesen; klappt es nicht, wird automatisch der Prozessor
      genommen. Passen die Bilder gar nicht zusammen (z. B. anderer Bildausschnitt),
      schaltet DubSync den Bildabgleich von selbst ab.
    - Empfangsfehler suchen: Nach dem Klick auf "Start" fragt DubSync einmal (bei einer
@@ -163,8 +179,8 @@ BEDIENUNG
 
 4. Sprache & Untertitel
    - Übergänge in Sprechpausen legen (max. Verlängerung einstellbar, Standard 3 s).
-   - Spracherkennung (Modell) und "Rechnen auf": Automatisch / NVIDIA (CUDA) /
-     AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
+   - Spracherkennung (Modell) und "Rechnen auf" (unter "Einstellungen …"): Automatisch /
+     NVIDIA (CUDA) / AMD-Intel-NVIDIA (Vulkan, experimentell) / Prozessor.
    - Forced-Untertitel für eingefügte Stellen: aus einer Untertitelspur, einer SRT-Datei
      oder automatisch erstellt und übersetzt (mehrere Sprachen möglich, optional DeepL).
      Zeilen, die nur Musik oder Geräusche beschreiben ("(upbeat music)", "[Musik]",
@@ -197,6 +213,21 @@ sicher entscheiden kann, wird ein Prüfpunkt mit Befund und Vorschlag:
    Abschnitt passt nicht      Bild (und Ton) passen nicht – evtl. bessere Stelle gefunden
    Sehr weit entfernt         Zuordnung weit weg von der Umgebung und nicht eindeutig
    Doppelt verwendet          derselbe Teil würde zweimal eingesetzt
+KANÄLE UND PSEUDO-5.1 (neu in 2.2 Test F)
+-----------------------------------------
+Gilt für Dubben und Fan-Cut. Haben die Fassungen verschieden viele Kanäle, bekommt die
+fertige Spur die bessere Kanalzahl, z. B. deutsche Spur Stereo + Referenz 5.1 →
+fertige Spur 5.1: Die eingefügten Stellen bleiben echtes 5.1, die deutschen Stücke
+werden hochgerechnet. Umgekehrt (deutsch 5.1, Referenz Stereo) werden die Referenz-
+Stellen hochgerechnet; 5.1 + 7.1 → 7.1.
+- Verfahren: ffmpeg-Upmix "surround" – trennt Sprache, Musik und Raum nach Frequenzen.
+  Bei Dolby-Surround-Stereo (viele alte TV-, VHS- und DVD-Spuren) holt es Center und
+  Rückkanal wieder heraus. Seine feste Verzögerung wird samplegenau ausgeglichen, die
+  Synchronität bleibt exakt. Mono kommt in den Center.
+- Der Spurtitel sagt es dazu, z. B. "Deutsch (angepasst, Pseudo-5.1 aus Stereo)".
+- Hochgerechnetes 5.1 bleibt künstlich – an Übergängen zu echten 5.1-Stellen kann man
+  den Unterschied hören. Wer das nicht will: Kanäle "Wie anzupassende Spur".
+
 KONTROLLFENSTER (neu in 2.0)
 Vor dem Schreiben öffnet sich das Kontrollfenster:
 - Eigener Player (kein zusätzliches Programm nötig): Bild der Referenz mit dem zusammengesetzten Ton.
@@ -473,8 +504,15 @@ Neu in 2.2 Test E:
 - Name: Ergebnis heißt automatisch "<Hauptfassung>.FanCut.mkv".
 
 AUSSCHNITT-FENSTER (neu in 2.2 Test E)
-Häkchen "Ausschnitt vor dem Schreiben im Crop-Fenster prüfen" (Reiter "Fan-Cut"). Links das Bild der
-Ergänzung groß, rechts das Ergebnis:
+Zwei Wege (Reiter "Fan-Cut"):
+- Vor dem Start (neu in Test F): Knopf "Ausschnitt einstellen (Crop-Fenster) …",
+  sobald beide Dateien gewählt sind. Der Ausschnitt gilt dann für alle eingesetzten
+  Szenen. Da vor der Analyse noch nicht feststeht, welche Szenen eingesetzt werden,
+  zeigt der Regler Stellen aus dem ganzen Film; die Hauptfassung rechts ist nur
+  ungefähr dieselbe Stelle. "Automatisch" schaltet zurück auf den Bildvergleich.
+- Im Lauf: Häkchen "Im Lauf nochmal im Crop-Fenster prüfen" – dann mit den echten
+  eingesetzten Szenen und auf Wunsch eigenem Ausschnitt je Szene.
+Links das Bild der Ergänzung groß, rechts das Ergebnis:
 - Mausrad = zoomen (an der Mausposition), rechte oder mittlere Maustaste ziehen =
   Bild verschieben, "Ganzes Bild" = alles einpassen.
 - Rahmen ziehen: an den Kanten und Ecken größer/kleiner, innen verschieben, außerhalb
@@ -512,8 +550,9 @@ Bild (Reiter "Fan-Cut"):
   angeglichen (Bilder weglassen/doppeln oder Zwischenbilder berechnen), Ausschnitt und
   Seitenverhältnis automatisch (oder von Hand: Pixel oben/unten/links/rechts), schwarze
   Balken wie in der Hauptfassung, Farbe/Helligkeit automatisch angeglichen, SDR ↔ HDR
-  umgerechnet. Auf Wunsch vorher das Ausschnitt-Fenster (siehe oben).
-- Externe Bearbeitung (z. B. VHS-Upscaler): DubSync speichert die eingesetzten Szenen
+  umgerechnet. Ausschnitt von Hand im Ausschnitt-Fenster (siehe oben).
+- Kodierer, CRF, Tempo und Auflösung erscheinen nur bei "Komplett neu kodieren".
+- Externe Bearbeitung (mit einem anderen Programm): DubSync speichert die eingesetzten Szenen
   verlustfrei im Ordner "<Name>_Szenen\1_Original", wartet, und übernimmt die Dateien mit
   gleichem Namen aus "<Name>_Szenen\2_Bearbeitet" (Endung und Bildrate egal).
 - Dolby Vision: die Zusatz-Ebene wird entfernt, HDR10 bleibt.

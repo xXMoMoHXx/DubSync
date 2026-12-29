@@ -18,7 +18,7 @@ def main(argv=None):
     ap.add_argument("--format", default="Wie anzupassende Spur (automatisch)")
     ap.add_argument("--ref-lang", default="en")
     ap.add_argument("--adj-lang", default="de")
-    ap.add_argument("--channels", default="auto")
+    ap.add_argument("--channels", default="best", help="best (beste der beiden, Standard), auto (wie anzupassende Spur), stereo, 5.1, 7.1, mono")
     ap.add_argument("--bitrate", default="")
     ap.add_argument("--no-mkv", action="store_true")
     ap.add_argument("--subs-file", default="")

@@ -29,7 +29,7 @@ class Job:
     out_dir: str
     fmt: str = O.SAME_AS_GERMAN
     bitrate: str = ""            # "" = automatisch
-    channels: str = "auto"       # auto | stereo | 5.1 | 7.1 | mono
+    channels: str = "best"       # best (beste der beiden) | auto (wie anzupassende) | stereo | 5.1 | 7.1 | mono
     sample_rate: int = 0         # 0 = automatisch (48 kHz bzw. wie Quelle)
     loudness: bool = True
     extra_gain_db: float = 0.0
@@ -47,7 +47,7 @@ class Job:
     audio_copy: bool = False      # bei MKV zusätzlich die Tonspur als eigene Datei in den Zielordner („Beides“)
     parts_mode: str = "none"      # Teile ausgeben: none | list (EDL+OTIO) | exact | fast (dazu Einzeldateien)
     fanedit: bool = False        # zusätzlich Schnittliste in der Schnittfolge der anzupassenden Fassung
-    upmix: bool = False          # Stereo-Stellen der Referenz auf 5.1/7.1 verteilen
+    upmix: bool = True           # Stücke mit weniger Kanälen auf 5.1/7.1 hochrechnen (Pseudo)
     max_precision: bool = False  # Maximale Genauigkeit: dichter messen, mehrere Verfahren, nachmessen (langsam)
     video_path: str = ""         # "" = englische Quelle
     keep_orig: bool = True
@@ -94,7 +94,7 @@ class Job:
     fc_frame_review: bool = True  # Ausschnitt vor dem Schreiben im Fenster prüfen
     fc_color: bool = True         # Farbe automatisch angleichen
     fc_bars: bool = True          # Balken der Hauptfassung auch über eingesetzte Szenen
-    fc_external: bool = False     # Szenen extern bearbeiten (z. B. VHS-Upscaler)
+    fc_external: bool = False     # Szenen extern bearbeiten
     fc_min_s: float = 3.0         # kürzere Einsätze nicht automatisch einsetzen (0 = alle)
 
     def label(self):
@@ -136,9 +136,83 @@ def upmix_filter(src_ch, C):
     return ["pan=7.1|" + base + "|SL=0.35*c0-0.35*c1|SR=0.35*c1-0.35*c0"]
 
 
-def en_out(job, ea, C):
-    """Filter für die Referenz, wenn sie in die fertige Spur kommt (mit Kanal-Verteilung auf Wunsch)."""
-    return en_pre(job) + (upmix_filter(ea["channels"], C) if getattr(job, "upmix", False) else [])
+UPMIX_LAT = 2048          # Verzögerung des surround-Filters (halbes FFT-Fenster, in Eingangs-Samples) – wird ausgeglichen
+_FILTERS = None
+
+
+def has_filter(name):
+    global _FILTERS
+    if _FILTERS is None:
+        try:
+            p = ff.run([ff.FFMPEG, "-hide_banner", "-filters"], check=False)
+            _FILTERS = set(ln.split()[1] for ln in p.stdout.splitlines() if len(ln.split()) > 2)
+        except Exception:       # noqa: BLE001
+            _FILTERS = set()
+    return name in _FILTERS
+
+
+def pseudo_filter(src_ch, C):
+    """Hochwertiges Hochrechnen für die fertige Spur: Stereo → 5.1/7.1 und 5.1 → 7.1 mit dem
+    surround-Filter (trennt Sprache, Musik und Raum nach Frequenzen; holt bei Dolby-Surround-Stereo Center und
+    Rückkanal heraus). Seine feste Verzögerung wird samplegenau ausgeglichen, die Länge bleibt gleich. Mono
+    kommt in den Center. Ohne surround-Filter: einfache Verteilung (upmix_filter)."""
+    if C <= src_ch or C < 6:
+        return []
+    if src_ch == 1:
+        return upmix_filter(1, C)
+    if src_ch in (2, 6) and has_filter("surround"):
+        cin = "stereo" if src_ch == 2 else "5.1"
+        return [f"aformat=channel_layouts={cin}", f"apad=pad_len={UPMIX_LAT}",
+                f"surround=chl_in={cin}:chl_out={'5.1' if C == 6 else '7.1'}",
+                f"atrim=start_sample={UPMIX_LAT}", "asetpts=PTS-STARTPTS"]
+    if src_ch == 6:
+        return ["pan=7.1|FL=c0|FR=c1|FC=c2|LFE=c3|BL=0.71*c4|BR=0.71*c5|SL=0.71*c4|SR=0.71*c5"]
+    return upmix_filter(src_ch, C)
+
+
+def pseudo_note(src_ch, C):
+    """Kurzer Zusatz für den Spurtitel, z. B. „Pseudo-5.1 aus Stereo“ (leer, wenn nichts hochgerechnet wird)."""
+    if C <= src_ch or C < 6:
+        return ""
+    name = {1: "Mono", 2: "Stereo"}.get(src_ch, O.LAYOUTS.get(src_ch, f"{src_ch} Kanälen"))
+    return f"Pseudo-{O.LAYOUTS[C]} aus {name}"
+
+
+def with_note(title, note):
+    if not note:
+        return title
+    if title.endswith(")"):
+        return title[:-1] + ", " + note + ")"
+    return f"{title} ({note})"
+
+
+def pick_channels(job, da, ea, spec, warns=None):
+    """Kanalzahl der fertigen Spur. „best“: die bessere der beiden Fassungen (höchstens 7.1 bzw. was das Format
+    kann) – Stücke mit weniger Kanälen werden hochgerechnet."""
+    ch = getattr(job, "channels", "best") or "best"
+    if ch == "best":
+        C = max(O.resolve_channels("auto", da), O.resolve_channels("auto", ea))
+        if C > spec["maxch"]:
+            if warns is not None:
+                warns.append(f"Das Ausgabeformat kann höchstens {spec['maxch']} Kanäle – die fertige Spur wird "
+                             f"{O.LAYOUTS[spec['maxch']]} (für mehr Kanäle z. B. FLAC wählen).")
+            C = spec["maxch"]
+        return C
+    C = O.resolve_channels(ch, da)
+    if C > spec["maxch"]:
+        if warns is not None:
+            warns.append(f"Das Ausgabeformat kann höchstens {spec['maxch']} Kanäle – es wird auf "
+                         f"{O.LAYOUTS[spec['maxch']]} heruntergemischt.")
+        C = spec["maxch"]
+    return C
+
+
+def en_out(job, ea, C, final=False):
+    """Filter für die Referenz, wenn sie in die fertige Spur kommt. final=True: beim Schreiben der fertigen Spur
+    (hochwertiges Hochrechnen), sonst (Messungen) die einfache Verteilung wie bisher."""
+    if not getattr(job, "upmix", True):
+        return en_pre(job)
+    return en_pre(job) + (pseudo_filter(ea["channels"], C) if final else upmix_filter(ea["channels"], C))
 
 
 def de_pre(job, r, da):
@@ -147,13 +221,15 @@ def de_pre(job, r, da):
         r, da["sample_rate"], job.keep_pitch if kp is None else kp)
 
 
-def de_input(job, res, dx):
+def de_input(job, res, dx, C=None):
     """(Datei, Spur, Filter) zum Lesen einer Spur der anzupassenden Datei – bei schwankendem Tempo die
-    entzerrte Fassung aus dem Zwischenordner."""
+    entzerrte Fassung aus dem Zwischenordner. C: Kanalzahl der fertigen Spur (nur beim Schreiben) – hat die
+    Spur weniger Kanäle, wird sie hochgerechnet."""
+    up = pseudo_filter(int(dx["channels"]), C) if C and getattr(job, "upmix", True) else []
     wf = getattr(job, "_warp_files", {}) or {}
     if res.get("warp") is not None and dx["rel"] in wf:
-        return wf[dx["rel"]], 0, []
-    return job.de_path, dx["rel"], de_pre(job, res["ratio"], dx)
+        return wf[dx["rel"]], 0, up
+    return job.de_path, dx["rel"], de_pre(job, res["ratio"], dx) + up
 
 
 def same_lang(job):
@@ -1920,9 +1996,9 @@ class _Sink:
 
 def _assemble(job, ea, da, res, segs, SR, layout, C, wcmd, prev_dir, P, delay=0):
     hs = [0] + [int(s.get("xf", job.xfade_ms / 1000) * SR / 2) for s in segs[1:]]
-    de_src, de_rel, de_flt = de_input(job, res, da)
+    de_src, de_rel, de_flt = de_input(job, res, da, C)
     BLK = SR * 5
-    en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_out(job, ea, C)), C, BLK + SR * 2, "Referenz")
+    en = ff.SeekStream(ff.decode_cmd(job.en_path, ea["rel"], SR, layout=layout, pre_filters=en_out(job, ea, C, True)), C, BLK + SR * 2, "Referenz")
     de = ff.SeekStream(ff.decode_cmd(de_src, de_rel, SR, layout=layout, pre_filters=de_flt),
                        C, BLK + SR * 2, "Anzupassen")
     w = subprocess.Popen(wcmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ff._POPEN_KW)
@@ -3298,16 +3374,16 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
 
     fmt = O.resolve_format(job.fmt, da)
     spec = O.FORMATS[fmt]
-    C = O.resolve_channels(job.channels, da)
-    if C > spec["maxch"]:
-        warns.append(f"{fmt} kann höchstens {spec['maxch']} Kanäle – es wird auf "
-                     f"{O.LAYOUTS[spec['maxch']]} heruntergemischt.")
-        C = spec["maxch"]
+    C = pick_channels(job, da, ea, spec, warns)
     layout = O.LAYOUTS[C]
+    for who, x in ((AN(job), da), (RN(job), ea)):
+        if not fan and getattr(job, "upmix", True) and pseudo_note(int(x["channels"]), C):
+            log(f"{who}: {ff.describe_audio(x)} – wird auf {layout} hochgerechnet (Pseudo-{layout}).")
     SR = job.sample_rate or (48000 if da["sample_rate"] >= 48000 or ea["sample_rate"] >= 48000 else 44100)
     if spec.get("srs") and SR not in spec["srs"]:
         SR = 48000 if 48000 in spec["srs"] else spec["srs"][-1]
-    same = job.fmt == O.SAME_AS_GERMAN and da["codec"] in ("ac3", "eac3", "dts", "aac", "opus", "mp3")
+    same = job.fmt == O.SAME_AS_GERMAN and da["codec"] in ("ac3", "eac3", "dts", "aac", "opus", "mp3") \
+        and C <= int(da["channels"])
     bitrate = job.bitrate or O.default_bitrate(fmt, C, da, same)
     log(f"Ziel: {fmt}, {layout}, {SR} Hz" + (f", {bitrate}" if bitrate else ""))
     if da["codec"] == "truehd" or "MA" in (da.get("profile") or "") or "X" in (da.get("profile") or ""):
@@ -3553,6 +3629,8 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
         log(f"Encoder-Verzögerung {delay} Samples ({delay / SR * 1000:.2f} ms) wird ausgeglichen.")
     total_s = segs[-1]["n1"] / SR
     tracks = [(da, track_title(job), TR.iso3(job.adj_lang))]
+    if not job.track_title.strip() and getattr(job, "upmix", True):
+        tracks[0] = (da, with_note(track_title(job), pseudo_note(int(da["channels"]), C)), tracks[0][2])
     for n, x in enumerate(extra, 2):
         tracks.append((x, (x.get("title") or f"{AN(job)} #{n}") + " (angepasst)",
                        x["lang"] if x["lang"] != "und" else TR.iso3(job.adj_lang)))
@@ -3560,9 +3638,11 @@ def _run_job(job, log, progress, dbg_lines, t_start, ask=None, review=None):
     prev_files = []
     n_out = 0
     for ti, (dx, title, lang3) in enumerate(tracks):
-        Cx = C if ti == 0 or job.channels != "auto" else min(spec["maxch"], O.resolve_channels("auto", dx))
+        Cx = C if ti == 0 or job.channels not in ("auto", "best") else pick_channels(job, dx, ea, spec)
+        if ti and getattr(job, "upmix", True):
+            title = with_note(title, pseudo_note(int(dx["channels"]), Cx))
         layx = O.LAYOUTS[Cx]
-        brx = bitrate if Cx == C else (job.bitrate or O.default_bitrate(fmt, Cx, dx, same))
+        brx = bitrate if Cx == C else (job.bitrate or O.default_bitrate(fmt, Cx, dx, same and Cx <= int(dx["channels"])))
         dl = delay if Cx == C else calibrate_delay(fmt, Cx, SR, brx, tmp, video_info is not None)
         out_x = os.path.join(tmp if video_info else job.out_dir,
                              f"{stem}.{spec['ext']}" if ti == 0 else f"{stem}.spur{ti + 1}.{spec['ext']}")
